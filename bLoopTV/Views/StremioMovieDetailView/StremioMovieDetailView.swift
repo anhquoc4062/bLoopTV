@@ -107,6 +107,9 @@ struct StremioMovieDetailView: View {
     /// IMDb id trần (bỏ :season:episode) — dùng cho các endpoint bLoop /progress.
     private var imdbId: String { item.id.split(separator: ":").first.map(String.init) ?? item.id }
 
+    /// TẠM ẨN nguồn phát từ addon Stremio — chỉ dùng stream bLoopServer trả về. Đổi thành true để bật lại.
+    private let showAddonStreams = false
+
     var body: some View {
         detailContent
             .onAppear {
@@ -777,18 +780,27 @@ struct StremioMovieDetailView: View {
                         streamOptions.insert(contentsOf: options, at: 0)
                         extraSubtitleStreams.append(contentsOf: subs)
                         if !options.isEmpty { isLoadingStreams = false }
+                        // Đang ẩn addon → bLoop là nguồn duy nhất: tự tắt loading + báo rỗng nếu không có gì.
+                        if !showAddonStreams {
+                            isLoadingStreams = false
+                            if streamOptions.isEmpty { errorMessage = "Không tìm được nguồn phát cho mục này" }
+                        }
                     }
                 } catch {
                     let message = (error as? BLoopServerError)?.userMessage ?? "Không lấy được nguồn từ bLoopServer."
                     print("[bLoop] lỗi lấy /streams: \(message)")
                     await MainActor.run {
                         guard streamFetchToken == token else { return }
-                        // Chỉ ghi chú, KHÔNG chặn nguồn Stremio bên dưới.
                         bloopNotice = message
+                        // Ẩn addon → bLoop là nguồn duy nhất, lỗi thì phải tắt loading, không để quay mãi.
+                        if !showAddonStreams { isLoadingStreams = false }
                     }
                 }
             }
         }
+
+        // Đang tạm ẩn nguồn addon → chỉ dùng bLoop, bỏ hẳn luồng hỏi addon bên dưới.
+        guard showAddonStreams else { return }
 
         Task {
             // Hỏi tất cả addon SONG SONG, không chờ nhau. Addon nào trả về trước thì gom nguồn của nó vào
