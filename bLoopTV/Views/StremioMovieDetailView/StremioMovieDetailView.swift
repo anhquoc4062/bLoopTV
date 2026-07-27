@@ -99,11 +99,20 @@ struct StremioMovieDetailView: View {
     /// Ghi chú riêng khi bLoopServer lỗi — chỉ báo nhẹ, không chặn nguồn Stremio.
     @State private var bloopNotice: String?
 
+    /// Tiến độ xem từ bLoopServer (nguồn chính xác hơn thư viện Stremio cho watched/resume).
+    @State private var bloopProgress: BLoopProgressResponse?
+    /// Ghi đè watched cục bộ (optimistic) khi tick tay, key = video.id ("tt:s:e" hoặc "tt" phim lẻ).
+    @State private var watchedOverrides: [String: Bool] = [:]
+
+    /// IMDb id trần (bỏ :season:episode) — dùng cho các endpoint bLoop /progress.
+    private var imdbId: String { item.id.split(separator: ":").first.map(String.init) ?? item.id }
+
     var body: some View {
         detailContent
             .onAppear {
                 cornerColors.load(urlString: item.poster)
                 loadMetaDetail()
+                loadBloopProgress()
                 if hasPreparedStreams {
                     // Quay lại từ player: KHÔNG lấy lại danh sách nguồn, nhưng phải đọc lại tiến độ mới để
                     // bấm Phát lần nữa resume đúng chỗ vừa tua (trước đây giữ offset cũ nên phát lại từ đầu).
@@ -399,10 +408,22 @@ struct StremioMovieDetailView: View {
                     }
                     .frame(width: cardWidth, height: cardHeight)
 
-                    // Đã xem xong (>=95% thời lượng) — cùng style watchedBadge của SeasonSelectorView bên Plex.
-                    if watchedService.isWatched(video.id) {
+                    // Đã xem: badge tròn ở góc (cùng style SeasonSelectorView bên Plex).
+                    if isEpisodeWatched(video) {
                         watchedBadge
                             .offset(x: -10, y: 10)
+                    } else if let completion = episodeCompletion(video) {
+                        // Đang xem dở → thanh progress theo completion của bLoop (không cần duration thật).
+                        VStack {
+                            Spacer()
+                            GeometryReader { geo in
+                                Rectangle()
+                                    .fill(Color("VArtThemeColor"))
+                                    .frame(width: geo.size.width * completion, height: 6)
+                                    .position(x: geo.size.width * completion / 2, y: geo.size.height - 3)
+                            }
+                        }
+                        .frame(width: cardWidth, height: cardHeight)
                     }
 
                     if isCurrent {
@@ -422,9 +443,29 @@ struct StremioMovieDetailView: View {
                 .frame(width: cardWidth)
             }
             .buttonStyle(.card)
+            .contextMenu {
+                let watched = isEpisodeWatched(video)
+                Button {
+                    toggleWatched(video, to: !watched)
+                } label: {
+                    Label(watched ? "Đánh dấu chưa xem" : "Đánh dấu đã xem",
+                          systemImage: watched ? "eye.slash" : "checkmark.circle")
+                }
+            }
 
             metadataView(video, cardWidth: cardWidth)
                 .padding(.top, 12)
+        }
+    }
+
+    /// Tick tay đã xem/chưa xem: cập nhật lạc quan ngay (khỏi round-trip GET), rồi POST lên bLoopServer.
+    private func toggleWatched(_ video: StremioVideoEntry, to watched: Bool) {
+        watchedOverrides[video.id] = watched
+        guard let authKey = StremioAccountAPI.shared.authKey else { return }
+        let id = video.id
+        let type = item.type
+        Task {
+            await BLoopServerAPI.shared.setWatched(id: id, type: type, watched: watched, authKey: authKey)
         }
     }
 
@@ -493,7 +534,7 @@ struct StremioMovieDetailView: View {
         guard var index = list.firstIndex(where: { $0.id == resolvedStreamId }) else { return false }
 
         var moved = false
-        while watchedService.isWatched(list[index].id), index + 1 < list.count {
+        while isEpisodeWatched(list[index]), index + 1 < list.count {
             index += 1
             moved = true
         }
@@ -558,15 +599,72 @@ struct StremioMovieDetailView: View {
 
     private func applyMeta(_ detail: StremioMetaDetail) {
         metaDetail = detail
-        // Có danh sách tập rồi mới biết tập kế là tập nào. Chạy cả lúc quay về từ player (onAppear gọi lại)
-        // nên vừa xem xong tập là nút Phát nhảy sang tập kế ngay.
-        advanceToNextUnwatchedEpisode()
+        // Có danh sách tập rồi mới biết tập kế là tập nào. Danh sách tập và tiến độ bLoop về theo 2 luồng
+        // song song không đảm bảo thứ tự → áp lại resume/advance ở đây (đề phòng progress về trước).
+        applyBloopResume()
     }
 
     // MARK: - Chuẩn bị vị trí resume + danh sách nguồn phát để chọn khi bấm Phát
 
     /// Đọc lại tiến độ resume từ library cho stream ĐANG chọn — gọi khi quay lại từ player (tiến độ vừa
     /// xem/tua đã lưu lên server). Chỉ cập nhật offset/duration, không đụng danh sách nguồn.
+    // MARK: - Tiến độ xem từ bLoopServer
+
+    /// Khoá episode "season:episode" cho 1 tập (bLoop dùng key này); phim lẻ trả nil.
+    private func episodeKey(_ video: StremioVideoEntry) -> String? {
+        guard let s = video.season, let e = video.episode else { return nil }
+        return "\(s):\(e)"
+    }
+
+    /// Khoá episode suy từ streamId "tt:s:e"; phim lẻ / id trần trả nil.
+    private func episodeKey(forStreamId streamId: String) -> String? {
+        let parts = streamId.split(separator: ":")
+        guard parts.count >= 3 else { return nil }
+        return "\(parts[1]):\(parts[2])"
+    }
+
+    /// Đã xem chưa: ưu tiên tick tay (optimistic) → bLoopServer → cuối cùng mới tới watched cục bộ (95%).
+    private func isEpisodeWatched(_ video: StremioVideoEntry) -> Bool {
+        if let o = watchedOverrides[video.id] { return o }
+        if let w = bloopProgress?.progress(episodeKey: episodeKey(video))?.watched { return w }
+        return watchedService.isWatched(video.id)
+    }
+
+    /// Tỉ lệ xem dở (0..1) từ bLoop để vẽ progress bar — không cần biết duration thật.
+    private func episodeCompletion(_ video: StremioVideoEntry) -> Double? {
+        guard let p = bloopProgress?.progress(episodeKey: episodeKey(video)) else { return nil }
+        if p.watched == true { return nil }
+        guard let c = p.completion, c > 0.01, c < 0.99 else { return nil }
+        return c
+    }
+
+    private func loadBloopProgress() {
+        guard let authKey = StremioAccountAPI.shared.authKey else { return }
+        let type = item.type
+        let imdb = imdbId
+        Task {
+            let response = await BLoopServerAPI.shared.fetchProgress(type: type, imdb: imdb, authKey: authKey)
+            guard let response else { return }
+            await MainActor.run {
+                bloopProgress = response
+                // Race-safe: progress có thể về trước/sau danh sách tập — áp lại resume/advance khi nó về.
+                applyBloopResume()
+            }
+        }
+    }
+
+    /// Áp tiến độ bLoop lên stream đang chọn: xem xong thì nhảy tập kế, chưa thì set vị trí resume.
+    private func applyBloopResume() {
+        guard !resolvedStreamId.isEmpty else { return }
+        // Tập đang trỏ đã xem xong → nhảy sang tập chưa xem kế tiếp (advance tự dùng isEpisodeWatched).
+        if advanceToNextUnwatchedEpisode() { return }
+        // Chưa xem xong: bLoop là nguồn chính xác hơn thư viện → đè vị trí resume.
+        let key = episodeKey(forStreamId: resolvedStreamId)
+        if let p = bloopProgress?.progress(episodeKey: key), p.watched != true, let pos = p.position, pos > 0 {
+            resumeOffsetMs = Int(pos * 1000)
+        }
+    }
+
     private func refreshResumePosition() {
         guard !libraryItemId.isEmpty, let authKey = StremioAccountAPI.shared.authKey else { return }
         Task {

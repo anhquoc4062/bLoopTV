@@ -150,6 +150,55 @@ final class BLoopServerAPI {
         }
     }
 
+    // MARK: - Tiến độ xem (sink thứ 3)
+
+    private func authedRequest(path: String, method: String, authKey: String, jsonBody: [String: Any]? = nil) -> URLRequest? {
+        guard let url = URL(string: "\(baseURL)\(path)") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(authKey, forHTTPHeaderField: "X-Stremio-Auth")
+        if let jsonBody {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
+        }
+        return request
+    }
+
+    /// Báo tiến độ — fire-and-forget, lỗi chỉ nuốt, KHÔNG được chặn playback.
+    /// currentTime/duration tính bằng GIÂY (server dùng giây, khác Stremio dùng ms → nơi gọi tự convert).
+    func reportProgress(id: String, type: String, name: String, currentTimeSec: Int, durationSec: Int, authKey: String) async {
+        let body: [String: Any] = [
+            "id": id, "type": type, "name": name,
+            "currentTime": currentTimeSec, "duration": durationSec
+        ]
+        guard let request = authedRequest(path: "/progress", method: "POST", authKey: authKey, jsonBody: body) else { return }
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    /// GET /progress/{type}/{imdb} — tiến độ để vẽ UI. Lỗi trả nil (không có tiến độ), không throw.
+    func fetchProgress(type: String, imdb: String, authKey: String) async -> BLoopProgressResponse? {
+        let encoded = imdb.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? imdb
+        guard let request = authedRequest(path: "/progress/\(type)/\(encoded)", method: "GET", authKey: authKey) else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return try? JSONDecoder().decode(BLoopProgressResponse.self, from: data)
+    }
+
+    /// POST /progress/watched — tick tay đã xem/chưa xem. Trả về true nếu server nhận (2xx).
+    @discardableResult
+    func setWatched(id: String, type: String, watched: Bool, authKey: String) async -> Bool {
+        let body: [String: Any] = ["id": id, "type": type, "watched": watched]
+        guard let request = authedRequest(path: "/progress/watched", method: "POST", authKey: authKey, jsonBody: body) else { return false }
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+    }
+
+    /// GET /continue — hàng "Xem Tiếp" của Home (kèm ảnh sẵn). Lỗi trả [].
+    func fetchContinue(authKey: String) async -> [BLoopContinueItem] {
+        guard let request = authedRequest(path: "/continue", method: "GET", authKey: authKey) else { return [] }
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return [] }
+        return (try? JSONDecoder().decode(BLoopContinueResponse.self, from: data))?.items ?? []
+    }
+
     /// URL phát cho player. Player không set được header nên authKey đi qua query "?a=".
     /// LUÔN dựng từ `sid` lấy ở /streams — không tự ghép từ type/id, không dùng chỉ số mảng.
     func playURL(sid: String, authKey: String) -> URL? {

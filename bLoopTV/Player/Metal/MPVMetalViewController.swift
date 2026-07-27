@@ -207,6 +207,9 @@ final class MPVMetalViewController: UIViewController {
     }
     
     @objc public func enterBackground() {
+        // Flush báo tiến độ NGAY khi vào nền (không đợi timer định kỳ tiếp theo) phòng OS treo/kill app
+        // trong nền — cả Stremio lẫn bLoopServer đều nhận cú cuối.
+        sendProgressUpdate(state: currentState)
         // fix black screen issue when app enter foreground again
         pause()
         checkError(mpv_set_option_string(mpv, "vid", "no"))
@@ -812,6 +815,19 @@ final class MPVMetalViewController: UIViewController {
                     timeOffsetMs: timeOffsetMs,
                     durationMs: durationMs
                 )
+            }
+            // Sink thứ 3: bLoopServer (song song, độc lập). Report tính GIÂY. Fire-and-forget, lỗi không chặn.
+            if durationMs > 0 {
+                Task {
+                    await BLoopServerAPI.shared.reportProgress(
+                        id: context.videoId,
+                        type: context.type,
+                        name: context.name,
+                        currentTimeSec: timeOffsetMs / 1000,
+                        durationSec: durationMs / 1000,
+                        authKey: authKey
+                    )
+                }
             }
         } else {
             PlexAPI.shared.sendTimelineUpdate(

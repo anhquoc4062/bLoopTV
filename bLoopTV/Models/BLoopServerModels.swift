@@ -57,3 +57,65 @@ struct BLoopStreamsResponse: Decodable {
     /// Addon nào lỗi thì báo ở đây; các addon còn lại vẫn trả stream bình thường — KHÔNG coi là lỗi toàn cục.
     let errors: [String]?
 }
+
+// MARK: - Tiến độ xem (bLoopServer là sink thứ 3, cạnh Stremio/Plex)
+
+/// Tiến độ 1 phim/tập từ bLoopServer. currentTime/completion tính theo GIÂY (khác Stremio dùng ms).
+struct BLoopProgress: Decodable {
+    let position: Double?    // giây
+    let completion: Double?  // 0..1
+    let watched: Bool?
+}
+
+/// GET /progress/{type}/{imdb}. Series: progress.episodes["s:e"]; movie: các field phẳng ngay trong progress.
+/// Decode khoan dung — thiếu field nào coi như không có tiến độ, không crash.
+struct BLoopProgressResponse: Decodable {
+    let progress: Progress?
+
+    struct Progress: Decodable {
+        /// Series: khoá "season:episode" (vd "1:5").
+        let episodes: [String: BLoopProgress]?
+        // Movie (server chưa có sample chính thức) — đọc phẳng ở gốc progress.
+        let position: Double?
+        let completion: Double?
+        let watched: Bool?
+
+        var flatProgress: BLoopProgress? {
+            guard position != nil || completion != nil || watched != nil else { return nil }
+            return BLoopProgress(position: position, completion: completion, watched: watched)
+        }
+    }
+
+    /// Tiến độ cho 1 tập cụ thể ("s:e") hoặc phim lẻ (nil).
+    func progress(episodeKey: String?) -> BLoopProgress? {
+        guard let progress else { return nil }
+        if let key = episodeKey {
+            return progress.episodes?[key]
+        }
+        // Phim lẻ: thử phẳng; nếu server lại trả kiểu episodes thì lấy phần tử đầu cho chắc.
+        return progress.flatProgress ?? progress.episodes?.values.first
+    }
+}
+
+/// 1 item của hàng "Xem Tiếp" — GET /continue, đã kèm ảnh.
+struct BLoopContinueItem: Decodable, Identifiable {
+    let imdb: String
+    let type: String
+    /// id đầy đủ để phát/định vị tập ("tt:1:6"). Dùng để resolve tập khi mở detail.
+    let playId: String?
+    let season: Int?
+    let episode: Int?
+    let position: Double?     // giây
+    /// true = có chỗ xem dở cần tua tới position; false = tập mới/chưa xem, xem từ đầu.
+    let resume: Bool?
+    let title: String?
+    let poster: String?
+    let background: String?
+    let logo: String?
+
+    var id: String { playId ?? imdb }
+}
+
+struct BLoopContinueResponse: Decodable {
+    let items: [BLoopContinueItem]
+}
