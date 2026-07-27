@@ -205,85 +205,62 @@ struct StremioAccountHomeView: View {
     /// Làm mới riêng mục "Xem Tiếp" — gọi lúc vào home lần đầu và mỗi lần quay lại từ detail (tiến độ đã đổi).
     private func refreshContinueWatching() {
         guard let authKey = StremioAccountAPI.shared.authKey else { return }
-        let addons = self.addons
         Task {
-            let row = await fetchContinueWatchingRow(authKey: authKey, addons: addons)
-            await MainActor.run {
-                rows.removeAll { $0.id == Self.continueWatchingRowId }
-                if let row { rows.insert(row, at: 0) }
-            }
-        }
-    }
-
-    /// Tra ảnh nền (background) cho item Xem Tiếp — library KHÔNG lưu background, phải hỏi /meta từng item
-    /// (giống app Stremio). Chạy song song, lấy addon đầu tiên có background. Thiếu thì thẻ tự lùi về poster.
-    private func fetchBackgrounds(for items: [StremioLibraryItem], baseURLs: [String]) async -> [String: String] {
-        guard !baseURLs.isEmpty else { return [:] }
-        return await withTaskGroup(of: (String, String?).self) { group in
-            for item in items {
-                group.addTask {
-                    for base in baseURLs {
-                        if let detail = try? await StremioAPI.shared.fetchMetaDetail(baseURL: base, type: item.type, id: item.id),
-                           let bg = detail.background, !bg.isEmpty {
-                            return (item.id, bg)
-                        }
-                    }
-                    return (item.id, nil)
-                }
-            }
-            var result: [String: String] = [:]
-            for await (id, bg) in group {
-                if let bg { result[id] = bg }
-            }
-            return result
-        }
-    }
-
-    private func fetchContinueWatchingRow(authKey: String, addons: [StremioInstalledAddon]) async -> StremioAccountCatalogRow? {
-        do {
-            let items = try await StremioAccountAPI.shared.fetchLibraryItems(authKey: authKey)
-            print("[Stremio] Library có \(items.count) item")
-
-            // Lưu ý: field "removed" không có nghĩa "đã dừng xem" trong dữ liệu Stremio thực tế
-            // (đa số item đang xem dở vẫn có removed=true), nên không dùng nó để lọc.
-            let inProgress = items
-                .filter { ($0.state?.timeOffset ?? 0) > 0 }
-                .sorted { ($0.state?.lastWatched ?? "") > ($1.state?.lastWatched ?? "") }
-
-            print("[Stremio] Continue Watching: \(inProgress.count) item")
-            guard !inProgress.isEmpty else { return nil }
-
-            // Giới hạn 20 cho nhẹ, tra ảnh nền song song từ /meta.
-            let visibleItems = Array(inProgress.prefix(20))
-            let backgrounds = await fetchBackgrounds(for: visibleItems, baseURLs: addons.metaOrderedBaseURLs)
-
-            let metas = visibleItems.map { libItem -> StremioMeta in
-                // Luôn dùng "_id" (id cả series/phim), KHÔNG dùng video_id — vì id kèm season/episode
-                // sẽ khiến trang detail gọi /meta sai (chỉ nhận id series trần) và bấm vô chỉ vào đúng
-                // 1 tập chứ không phải cả series. StremioMovieDetailView đã tự tra video_id trong library
-                // để resume đúng tập, không cần truyền qua đây.
-                StremioMeta(id: libItem.id, type: libItem.type, name: libItem.name, poster: libItem.poster, background: backgrounds[libItem.id])
+            // Hàng "Xem Tiếp" lấy thẳng từ bLoopServer /continue (đã kèm ảnh + tự đề xuất tập kế),
+            // thay cho việc dò thư viện Stremio + tra ảnh nền từng item như trước.
+            let items = await BLoopServerAPI.shared.fetchContinue(authKey: authKey)
+            guard !items.isEmpty else {
+                await MainActor.run { rows.removeAll { $0.id == Self.continueWatchingRowId } }
+                return
             }
 
-            // Kèm background (ảnh ngang) + viewOffset/duration để thẻ landscape có ảnh ngang + thanh progress.
-            let metadatas = visibleItems.map { libItem -> PlexMetaData in
-                PlexMetaData.placeholder(
-                    id: libItem.id,
-                    title: libItem.name,
-                    poster: libItem.poster,
-                    background: backgrounds[libItem.id],
-                    type: libItem.type,
-                    viewOffset: Int(libItem.state?.timeOffset ?? 0),
-                    duration: Int(libItem.state?.duration ?? 0)
+            // Item resume=true có vị trí xem dở → tra completion để vẽ progress bar (position không kèm
+            // duration nên không tự tính % được). Song song.
+            let completions = await fetchContinueCompletions(items: items, authKey: authKey)
+
+            let metas = items.map { item -> StremioMeta in
+                // Dùng imdb (id series/phim trần) để bấm vô mở đúng trang series; resume đúng tập đã xử lý
+                // ở StremioMovieDetailView qua /progress.
+                StremioMeta(id: item.imdb, type: item.type, name: item.title ?? "", poster: item.poster, background: item.background)
+            }
+            let metadatas = items.map { item -> PlexMetaData in
+                // completion 0..1 → nhồi vào viewOffset/duration (tỉ lệ) để MovieCardView vẽ thanh progress.
+                let c = completions[item.imdb] ?? 0
+                return PlexMetaData.placeholder(
+                    id: item.imdb,
+                    title: item.title ?? "",
+                    poster: item.poster,
+                    background: item.background,
+                    type: item.type,
+                    viewOffset: Int(c * 1000),
+                    duration: c > 0 ? 1000 : 0
                 )
             }
 
-            syncContinueWatchingToTopShelf(metas)
+            await MainActor.run {
+                syncContinueWatchingToTopShelf(metas)
+                let row = StremioAccountCatalogRow(id: Self.continueWatchingRowId, title: "Xem Tiếp", items: metas, metadatas: metadatas)
+                rows.removeAll { $0.id == Self.continueWatchingRowId }
+                rows.insert(row, at: 0)
+            }
+        }
+    }
 
-            return StremioAccountCatalogRow(id: Self.continueWatchingRowId, title: "Xem Tiếp", items: metas, metadatas: metadatas)
-        } catch {
-            print("[Stremio] Lỗi lấy Continue Watching: \(error)")
-            return nil
+    /// Tra completion (0..1) cho các item resume=true — chạy song song, dùng để vẽ progress bar.
+    private func fetchContinueCompletions(items: [BLoopContinueItem], authKey: String) async -> [String: Double] {
+        await withTaskGroup(of: (String, Double?).self) { group in
+            for item in items where item.resume == true {
+                group.addTask {
+                    let resp = await BLoopServerAPI.shared.fetchProgress(type: item.type, imdb: item.imdb, authKey: authKey)
+                    let key: String? = (item.season != nil && item.episode != nil) ? "\(item.season!):\(item.episode!)" : nil
+                    return (item.imdb, resp?.progress(episodeKey: key)?.completion)
+                }
+            }
+            var result: [String: Double] = [:]
+            for await (imdb, c) in group {
+                if let c, c > 0 { result[imdb] = c }
+            }
+            return result
         }
     }
 
