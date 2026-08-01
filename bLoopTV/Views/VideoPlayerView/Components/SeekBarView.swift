@@ -32,15 +32,18 @@ struct SeekBarView: View {
     // New parameters for Intro
     let showSkipIntro: Bool
     let introEndMs: Int
-    /// Các đoạn intro (ms) để vẽ vạch đánh dấu trên thanh tua, giống Plex.
-    let introMarkers: [PlexMarker]
-    
+    /// Nút "Tập tiếp theo" khi tới đoạn credits.
+    let showNextEpisode: Bool
+    /// Các đoạn intro/credits (ms) để vẽ vạch đánh dấu trên thanh tua, giống Plex.
+    let markers: [PlexMarker]
+
     let isScrubbing: Bool
     @Binding var scrubPosition: Double
-    
+
     @FocusState.Binding var focusedElement: FocusField?
     let onSeek: (Double) -> Void
     let onSkipIntro: (Double) -> Void
+    let onNextEpisode: () -> Void
     
     let gestures: PlayerGestures
 
@@ -50,6 +53,7 @@ struct SeekBarView: View {
     enum FocusField {
         case seekbar
         case skipButton
+        case nextButton
     }
 
     private let barHeight: CGFloat = 10
@@ -58,15 +62,22 @@ struct SeekBarView: View {
         ZStack {
             VStack(alignment: .trailing, spacing: 20) {
                 
-                // 1. Skip Intro Button Layer
+                // 1. Skip Intro / Next Episode Button Layer
                 if showSkipIntro {
                     Button(action: {
                         onSkipIntro(Double(introEndMs) / 1000.0)
                     }) {
-                        SkipIntroLabel()
+                        SkipActionLabel(icon: "forward.fill", title: "Bỏ Qua Giới Thiệu")
                     }
                     .buttonStyle(.card)
                     .focused($focusedElement, equals: .skipButton)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                } else if showNextEpisode {
+                    Button(action: onNextEpisode) {
+                        SkipActionLabel(icon: "forward.end.fill", title: "Tập Tiếp Theo")
+                    }
+                    .buttonStyle(.card)
+                    .focused($focusedElement, equals: .nextButton)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
 
@@ -98,7 +109,7 @@ struct SeekBarView: View {
                         // MARK: - Intro Markers (vạch đoạn giới thiệu, cao hơn track 1 xíu, nằm ngoài clip)
                         .overlay(alignment: .leading) {
                             if duration > 0 {
-                                ForEach(introMarkers) { marker in
+                                ForEach(markers) { marker in
                                     let startSec = Double(marker.startTimeOffset) / 1000.0
                                     let endSec = Double(marker.endTimeOffset) / 1000.0
                                     if endSec > startSec {
@@ -181,6 +192,13 @@ struct SeekBarView: View {
                 }
             }
         }
+        .onChange(of: showNextEpisode) { newValue in
+            if newValue {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    focusedElement = .nextButton
+                }
+            }
+        }
     }
 
     private var progress: CGFloat {
@@ -199,13 +217,15 @@ struct SeekBarView: View {
     }
 }
 
-struct SkipIntroLabel: View {
+struct SkipActionLabel: View {
+    let icon: String
+    let title: String
     @SwiftUI.Environment(\.isFocused) var isFocused
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "forward.fill")
-            Text("Bỏ Qua Giới Thiệu")
+            Image(systemName: icon)
+            Text(title)
                 .font(.system(size: 24, weight: .bold))
         }
         .padding(.vertical, 12)

@@ -44,6 +44,10 @@ struct MPVMetalPlayerView: UIViewControllerRepresentable {
     public final class Coordinator: MPVPlayerDelegate, ObservableObject {
         @Published var showSkipIntro: Bool = false
         @Published var introEndMs: Int = 0
+        /// Hiện nút "Tập tiếp theo" khi đang ở đoạn credits (chapter cuối / 90% thời lượng).
+        @Published var showNextEpisode: Bool = false
+        /// Mốc bắt đầu credits (ms), tính 1 lần khi biết thời lượng. 0 = chưa tính/không áp dụng.
+        @Published var creditsStartMs: Int = 0
 
         weak var player: MPVMetalViewController?
 

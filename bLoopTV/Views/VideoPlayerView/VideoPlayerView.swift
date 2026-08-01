@@ -79,6 +79,29 @@ struct VideoPlayerView: View {
         liveDurationMs ?? playbackData.duration
     }
 
+    /// Chỉ series mới có "tập tiếp theo". Nội dung Plex (stremioContext = nil) tạm không áp dụng.
+    private var hasNextEpisode: Bool {
+        playbackData.stremioContext?.type == "series"
+    }
+
+    /// Vạch trên seek bar: intro (từ server) + credits (tính tại chỗ từ chapter/90%).
+    private var seekBarMarkers: [PlexMarker] {
+        var result = (playbackData.markers ?? []).filter { $0.type == "intro" }
+        let creditsStart = coordinator.creditsStartMs
+        if creditsStart > 0, effectiveDurationMs > creditsStart {
+            result.append(PlexMarker(id: -1, type: "credits",
+                                     startTimeOffset: creditsStart,
+                                     endTimeOffset: effectiveDurationMs))
+        }
+        return result
+    }
+
+    /// Sang tập tiếp theo: thoát player → detail tự nạp lại onDeck (tập kế) khi hiện lại.
+    private func goToNextEpisode() {
+        coordinator.showNextEpisode = false
+        navManager.pop()
+    }
+
 
     var body: some View {
         ZStack {
@@ -135,7 +158,8 @@ struct VideoPlayerView: View {
                         duration: Double(effectiveDurationMs / 1000),
                         showSkipIntro: coordinator.showSkipIntro,
                         introEndMs: coordinator.introEndMs,
-                        introMarkers: (playbackData.markers ?? []).filter { $0.type == "intro" },
+                        showNextEpisode: coordinator.showNextEpisode && hasNextEpisode,
+                        markers: seekBarMarkers,
                         isScrubbing: isScrubbing,
                         scrubPosition: $scrubPosition,
                         focusedElement: $focusedElement,
@@ -146,6 +170,7 @@ struct VideoPlayerView: View {
                             coordinator.player?.seekToSeconds(seconds: skipToSeconds)
                             coordinator.showSkipIntro = false
                         },
+                        onNextEpisode: { goToNextEpisode() },
                         gestures: PlayerGestures(
                             onSwipeLeft: { showTemporarily() },
                             onSwipeRight: { showTemporarily() },
@@ -228,16 +253,11 @@ struct VideoPlayerView: View {
                         }
                     }
                     
-                    // If Skip Intro is active, snap focus to it immediately
-                    if coordinator.showSkipIntro {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            focusedElement = .skipButton
-                        }
-                    } else {
-                        // Otherwise, focus the seekbar
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            focusedElement = .seekbar
-                        }
+                    // Ưu tiên snap focus tới nút đang hiện (Skip Intro / Tập tiếp theo), nếu không thì seekbar.
+                    let target: SeekBarView.FocusField = coordinator.showSkipIntro ? .skipButton
+                        : (coordinator.showNextEpisode && hasNextEpisode) ? .nextButton : .seekbar
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        focusedElement = target
                     }
                 },
                 onSwipeDown: {
@@ -523,6 +543,16 @@ struct VideoPlayerView: View {
         }
     }
     
+    /// Vào đoạn credits → hiện nút "Tập tiếp theo" (chỉ có tác dụng với series, gate ở chỗ hiện nút).
+    private func checkCreditsStatus(currentPos: Double) {
+        let creditsStartMs = coordinator.creditsStartMs
+        guard creditsStartMs > 0 else { return }
+        let inCredits = Int(currentPos * 1000) >= creditsStartMs
+        if coordinator.showNextEpisode != inCredits {
+            coordinator.showNextEpisode = inCredits
+        }
+    }
+
     private func startSeekTimer() {
         progressTimer?.invalidate()
         progressTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
@@ -540,6 +570,16 @@ struct VideoPlayerView: View {
                 }
             }
 
+            // Tính mốc credits 1 lần khi biết thời lượng (chapter cuối / 90%).
+            if coordinator.creditsStartMs == 0 {
+                let creditsSec = player.getCreditsStartSeconds()
+                if creditsSec > 0 {
+                    DispatchQueue.main.async {
+                        coordinator.creditsStartMs = Int(creditsSec * 1000)
+                    }
+                }
+            }
+
             let buffer = player.getBufferProgress(duration: effectiveDurationMs)
 
             DispatchQueue.main.async {
@@ -548,6 +588,7 @@ struct VideoPlayerView: View {
                 player.viewOffset = Int(timePos * 1000)
 
                 checkIntroStatus(currentPos: timePos)
+                checkCreditsStatus(currentPos: timePos)
             }
         }
         RunLoop.main.add(progressTimer!, forMode: .common)

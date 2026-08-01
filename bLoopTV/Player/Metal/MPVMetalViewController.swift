@@ -784,6 +784,24 @@ final class MPVMetalViewController: UIViewController {
         return dur
     }
 
+    /// Mốc bắt đầu credits (giây). File có chapter → dùng thời điểm chapter CUỐI (nằm ở nửa sau) làm credits;
+    /// không có chapter → 90% thời lượng. Trả 0 nếu chưa biết thời lượng.
+    func getCreditsStartSeconds() -> Double {
+        guard mpv != nil else { return 0 }
+        let duration = getDuration()
+        guard duration > 0 else { return 0 }
+
+        var count: Int64 = 0
+        mpv_get_property(mpv, "chapter-list/count", MPV_FORMAT_INT64, &count)
+        if count >= 2 {
+            var t: Double = 0
+            mpv_get_property(mpv, "chapter-list/\(count - 1)/time", MPV_FORMAT_DOUBLE, &t)
+            // Chỉ nhận nếu chapter cuối nằm ở nửa sau (tránh file đánh chapter linh tinh).
+            if t > duration * 0.5 && t < duration { return t }
+        }
+        return duration * 0.9
+    }
+
     /// Lưu tiến độ xem — route sang StremioAccountAPI nếu nội dung đến từ Stremio, ngược lại giữ
     /// nguyên hành vi cũ (PlexAPI.sendTimelineUpdate) cho nội dung Plex.
     private func sendProgressUpdate(state: String) {
