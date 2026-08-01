@@ -67,10 +67,23 @@ struct BLoopProgress: Decodable {
     let watched: Bool?
 }
 
-/// GET /progress/{type}/{imdb}. Series: progress.episodes["s:e"]; movie: các field phẳng ngay trong progress.
+/// Tập server tự chọn để phát tiếp (nguồn chính xác — client KHÔNG tự dò tập nữa).
+struct BLoopOnDeck: Decodable {
+    let playId: String?
+    let season: Int?
+    let episode: Int?
+    let position: Double?   // giây
+    let duration: Double?   // giây
+    let completion: Double?
+    let resume: Bool?
+}
+
+/// GET /progress/{type}/{imdb}. Series: progress.episodes["s:e"] + onDeck; movie: field phẳng trong progress.
 /// Decode khoan dung — thiếu field nào coi như không có tiến độ, không crash.
 struct BLoopProgressResponse: Decodable {
     let progress: Progress?
+    /// Tập cần phát tiếp do server quyết (dùng thẳng, đừng tự tính).
+    let onDeck: BLoopOnDeck?
 
     struct Progress: Decodable {
         /// Series: khoá "season:episode" (vd "1:5").

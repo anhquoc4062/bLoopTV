@@ -92,8 +92,6 @@ struct StremioMovieDetailView: View {
     }
 
     @State private var hasPreparedStreams = false
-    /// Người dùng đã tự bấm chọn tập trong phiên này — khi đó không tự nhảy sang tập kế nữa.
-    @State private var userPickedEpisode = false
     /// Đổi mỗi lần bắt đầu 1 lượt lấy nguồn phát — kết quả của lượt cũ (đổi tập khi đang tải) bị bỏ qua.
     @State private var streamFetchToken = UUID()
     /// Ghi chú riêng khi bLoopServer lỗi — chỉ báo nhẹ, không chặn nguồn Stremio.
@@ -121,14 +119,12 @@ struct StremioMovieDetailView: View {
                 cornerColors.load(urlString: item.poster)
                 loadBloopMeta()
                 loadMetaDetail()
+                // Chạy mỗi lần onAppear: onDeck chọn tập cần phát tiếp + resume. Quay lại từ player sau khi
+                // xem xong 1 tập → onDeck đã trỏ tập kế → tự nạp tập mới.
                 loadBloopProgress()
-                if hasPreparedStreams {
-                    // Quay lại từ player: KHÔNG lấy lại danh sách nguồn, nhưng phải đọc lại tiến độ mới để
-                    // bấm Phát lần nữa resume đúng chỗ vừa tua (trước đây giữ offset cũ nên phát lại từ đầu).
-                    refreshResumePosition()
-                } else {
+                if !hasPreparedStreams {
                     hasPreparedStreams = true
-                    prepareStreamOptions()
+                    prepareLibraryContext()
                 }
             }
     }
@@ -528,63 +524,14 @@ struct StremioMovieDetailView: View {
     }
 
     /// Toàn bộ tập theo đúng thứ tự xem: mùa tăng dần, mùa 0 (Đặc biệt) xếp cuối — khớp thứ tự tab mùa.
-    private var orderedEpisodes: [StremioVideoEntry] {
-        (metaDetail?.videos ?? []).sorted { lhs, rhs in
-            let lhsSeason = lhs.season ?? 0
-            let rhsSeason = rhs.season ?? 0
-            if lhsSeason != rhsSeason {
-                if lhsSeason == 0 { return false }
-                if rhsSeason == 0 { return true }
-                return lhsSeason < rhsSeason
-            }
-            return (lhs.episode ?? 0) < (rhs.episode ?? 0)
-        }
-    }
-
-    /// Xem xong tập hiện tại (>=95%) thì nút Phát phải mời tập KẾ chứ không mời xem lại tập cũ — vì
-    /// state library Stremio chỉ nhớ "tập xem gần nhất", quay về detail sẽ luôn trỏ lại đúng tập đó.
-    /// Nhảy liên tiếp qua các tập đã xem để về đúng tập chưa xem đầu tiên (xem liền mấy tập cũng đúng).
-    /// - Returns: true nếu có đổi tập (và đã tự nạp lại nguồn phát cho tập mới).
-    @discardableResult
-    private func advanceToNextUnwatchedEpisode() -> Bool {
-        guard item.type == "series", !resolvedStreamId.isEmpty else { return false }
-        // Người dùng tự bấm chọn tập thì tôn trọng lựa chọn đó, không tự nhảy đi chỗ khác.
-        guard !userPickedEpisode else { return false }
-
-        let list = orderedEpisodes
-        guard var index = list.firstIndex(where: { $0.id == resolvedStreamId }) else { return false }
-
-        var moved = false
-        while isEpisodeWatched(list[index]), index + 1 < list.count {
-            index += 1
-            moved = true
-        }
-        guard moved else { return false }
-
-        let next = list[index]
-        print("[Stremio] Tập \(resolvedStreamId) đã xem xong → nút Phát chuyển sang \(next.id)")
-
-        resolvedStreamId = next.id
-        resumeOffsetMs = 0
-        knownDurationMs = 0
-        selectedSeason = next.season
-        fetchStreamOptions(for: next.id)
-        return true
-    }
-
+    /// Bấm chọn tập tay: đặt tập hiện tại, resume theo tiến độ bLoop của chính tập đó (nếu đang dở).
     private func selectEpisode(_ video: StremioVideoEntry) {
-        print("[Stremio] Chọn tập: \(video.id)")
-        userPickedEpisode = true
+        print("[Stremio] Chọn tập tay: \(video.id)")
         resolvedStreamId = video.id
-
-        if video.id == existingLibraryItem?.state?.videoId {
-            resumeOffsetMs = Int(existingLibraryItem?.state?.timeOffset ?? 0)
-            knownDurationMs = Int(existingLibraryItem?.state?.duration ?? 0)
-        } else {
-            resumeOffsetMs = 0
-            knownDurationMs = 0
-        }
-
+        let p = bloopProgress?.progress(episodeKey: episodeKey(video))
+        resumeOffsetMs = (p?.watched != true) ? Int((p?.position ?? 0) * 1000) : 0
+        knownDurationMs = 0
+        selectedSeason = video.season
         fetchStreamOptions(for: video.id)
     }
 
@@ -666,10 +613,9 @@ struct StremioMovieDetailView: View {
     }
 
     private func applyMeta(_ detail: StremioMetaDetail) {
+        // Chỉ dùng để lấy DANH SÁCH TẬP + overview từng tập cho season selector. Tập cần phát do onDeck
+        // (bLoop /progress) quyết, không tự dò từ danh sách này nữa.
         metaDetail = detail
-        // Có danh sách tập rồi mới biết tập kế là tập nào. Danh sách tập và tiến độ bLoop về theo 2 luồng
-        // song song không đảm bảo thứ tự → áp lại resume/advance ở đây (đề phòng progress về trước).
-        applyBloopResume()
     }
 
     // MARK: - Chuẩn bị vị trí resume + danh sách nguồn phát để chọn khi bấm Phát
@@ -706,93 +652,71 @@ struct StremioMovieDetailView: View {
         return c
     }
 
+    /// Gọi mỗi lần onAppear (kể cả quay lại từ player). Server tự chọn tập cần phát tiếp qua onDeck →
+    /// dùng thẳng, không tự dò. Quay về sau khi xem xong 1 tập, onDeck đã trỏ tập kế → tự nạp tập mới.
     private func loadBloopProgress() {
-        guard let authKey = StremioAccountAPI.shared.authKey else { return }
+        guard let authKey = StremioAccountAPI.shared.authKey else {
+            resolveDefaultStreamIfNeeded()
+            return
+        }
         let type = item.type
         let imdb = imdbId
         Task {
             let response = await BLoopServerAPI.shared.fetchProgress(type: type, imdb: imdb, authKey: authKey)
-            guard let response else { return }
             await MainActor.run {
-                bloopProgress = response
-                // Race-safe: progress có thể về trước/sau danh sách tập — áp lại resume/advance khi nó về.
-                applyBloopResume()
+                if let response { applyProgress(response) }
+                else { resolveDefaultStreamIfNeeded() }
             }
         }
     }
 
-    /// Áp tiến độ bLoop lên stream đang chọn: xem xong thì nhảy tập kế, chưa thì set vị trí resume.
-    private func applyBloopResume() {
-        guard !resolvedStreamId.isEmpty else { return }
-        // Tập đang trỏ đã xem xong → nhảy sang tập chưa xem kế tiếp (advance tự dùng isEpisodeWatched).
-        if advanceToNextUnwatchedEpisode() { return }
-        // Chưa xem xong: bLoop là nguồn chính xác hơn thư viện → đè vị trí resume.
-        let key = episodeKey(forStreamId: resolvedStreamId)
-        if let p = bloopProgress?.progress(episodeKey: key), p.watched != true, let pos = p.position, pos > 0 {
-            resumeOffsetMs = Int(pos * 1000)
+    private func applyProgress(_ response: BLoopProgressResponse) {
+        bloopProgress = response
+
+        if let onDeck = response.onDeck, let playId = onDeck.playId {
+            // Series: tập cần phát tiếp do server quyết.
+            let resumeMs = (onDeck.resume == true) ? Int((onDeck.position ?? 0) * 1000) : 0
+            setStream(playId, resumeMs: resumeMs, durationSec: onDeck.duration, season: onDeck.season)
+        } else if item.type == "movie" {
+            let p = response.progress(episodeKey: nil)
+            let resumeMs = (p?.watched == true) ? 0 : Int((p?.position ?? 0) * 1000)
+            setStream(imdbId, resumeMs: resumeMs, durationSec: nil, season: nil)
+        } else {
+            // Series chưa có onDeck (chưa xem gì) → mặc định tập 1.
+            resolveDefaultStreamIfNeeded()
         }
     }
 
-    private func refreshResumePosition() {
-        guard !libraryItemId.isEmpty, let authKey = StremioAccountAPI.shared.authKey else { return }
+    private func resolveDefaultStreamIfNeeded() {
+        guard resolvedStreamId.isEmpty else { return }
+        if item.type == "series" {
+            setStream("\(imdbId):1:1", resumeMs: 0, durationSec: nil, season: 1)
+        } else {
+            setStream(imdbId, resumeMs: 0, durationSec: nil, season: nil)
+        }
+    }
+
+    /// Đặt stream cần phát + resume, nạp lại nguồn phát nếu đổi tập (quay về từ player thấy onDeck đổi).
+    private func setStream(_ id: String, resumeMs: Int, durationSec: Double?, season: Int?) {
+        let changed = id != resolvedStreamId
+        resolvedStreamId = id
+        resumeOffsetMs = resumeMs
+        if let d = durationSec, d > 0 { knownDurationMs = Int(d * 1000) }
+        if let season { selectedSeason = season }
+        if changed || streamOptions.isEmpty {
+            fetchStreamOptions(for: id)
+        }
+    }
+
+    /// Lấy libraryItemId + item library cũ — chỉ để dựng StremioPlaybackContext khi report tiến độ lên
+    /// Stremio (sink giữ nguyên). KHÔNG dùng để chọn tập/resume nữa (onDeck lo).
+    private func prepareLibraryContext() {
+        libraryItemId = imdbId
+        guard let authKey = StremioAccountAPI.shared.authKey else { return }
         Task {
-            guard let items = try? await StremioAccountAPI.shared.fetchLibraryItems(authKey: authKey),
-                  let existing = items.first(where: { $0.id == libraryItemId }) else { return }
-            await MainActor.run {
-                existingLibraryItem = existing
-                // Chỉ resume khi state đang trỏ đúng stream hiện tại (tập vừa xem, hoặc phim lẻ). Nếu vừa
-                // nhảy sang tập kế (advance) thì stateVideoId khác resolvedStreamId → giữ offset 0 cho tập mới.
-                if item.type == "movie" || existing.state?.videoId == resolvedStreamId {
-                    resumeOffsetMs = Int(existing.state?.timeOffset ?? 0)
-                    knownDurationMs = Int(existing.state?.duration ?? 0)
-                }
-            }
-        }
-    }
-
-    private func prepareStreamOptions() {
-        Task {
-            let resolvedLibraryItemId = item.id.split(separator: ":").first.map(String.init) ?? item.id
-
-            var existing: StremioLibraryItem?
-            var offsetMs = 0
-            var durationMs = 0
-
-            if let authKey = StremioAccountAPI.shared.authKey,
-               let libraryItems = try? await StremioAccountAPI.shared.fetchLibraryItems(authKey: authKey) {
-                existing = libraryItems.first { $0.id == resolvedLibraryItemId }
-                offsetMs = Int(existing?.state?.timeOffset ?? 0)
-                durationMs = Int(existing?.state?.duration ?? 0)
-            }
-
-            // Series bấm từ danh mục chưa có season/episode trong id. Tự chọn: tập đang xem dở nếu có,
-            // chưa xem bao giờ thì mặc định Mùa 1 Tập 1 (giống Plex tự vào tập đầu khi chưa có lịch sử).
-            var streamId = item.id
-            if item.type == "series" && !item.id.contains(":") {
-                if let resumeVideoId = existing?.state?.videoId, !resumeVideoId.isEmpty {
-                    streamId = resumeVideoId
-                } else {
-                    streamId = "\(item.id):1:1"
-                    offsetMs = 0
-                    durationMs = 0
-                }
-            }
-
-            let advanced = await MainActor.run { () -> Bool in
-                libraryItemId = resolvedLibraryItemId
-                existingLibraryItem = existing
-                resumeOffsetMs = offsetMs
-                knownDurationMs = durationMs
-                resolvedStreamId = streamId
-
-                // Tập vừa resolve từ library có thể đã xem xong rồi (vào lại app sau khi xem hết tập cũ)
-                // — nhảy luôn sang tập kế, và chính nó tự nạp nguồn phát cho tập mới.
-                return advanceToNextUnwatchedEpisode()
-            }
-
-            if !advanced {
-                fetchStreamOptions(for: streamId)
-            }
+            guard let items = try? await StremioAccountAPI.shared.fetchLibraryItems(authKey: authKey) else { return }
+            let existing = items.first { $0.id == self.imdbId }
+            await MainActor.run { existingLibraryItem = existing }
         }
     }
 
@@ -967,10 +891,6 @@ struct StremioMovieDetailView: View {
             errorMessage = "Nguồn phát không hợp lệ"
             return
         }
-
-        // Đã bấm Phát = chốt xem tập này, không còn là "đang chọn tập tay" nữa. Bỏ cờ để khi xem xong
-        // quay về, advanceToNextUnwatchedEpisode được phép nhảy sang tập kế (nếu tập này đã đạt 95%).
-        userPickedEpisode = false
 
         navPathManager.push(.videoPlayer(playbackData: playbackData))
     }
