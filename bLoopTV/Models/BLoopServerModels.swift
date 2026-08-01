@@ -132,3 +132,16 @@ struct BLoopContinueItem: Decodable, Identifiable {
 struct BLoopContinueResponse: Decodable {
     let items: [BLoopContinueItem]
 }
+
+/// GET /intro/{id} — mốc intro để hiện nút "Bỏ qua giới thiệu". start/end tính GIÂY.
+struct BLoopIntroMarker: Decodable {
+    let season: Int?
+    let episode: Int?
+    let start: Double?
+    let end: Double?
+    let method: String?
+}
+
+struct BLoopIntroResponse: Decodable {
+    let marker: BLoopIntroMarker?
+}

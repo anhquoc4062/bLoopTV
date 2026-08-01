@@ -107,6 +107,9 @@ struct StremioMovieDetailView: View {
     /// Ghi đè watched cục bộ (optimistic) khi tick tay, key = video.id ("tt:s:e" hoặc "tt" phim lẻ).
     @State private var watchedOverrides: [String: Bool] = [:]
 
+    /// Mốc intro của đúng tập đang chọn (bLoop /intro), đã đổi giây→ms cho player. nil = chưa có/không có.
+    @State private var introMarker: PlexMarker?
+
     /// IMDb id trần (bỏ :season:episode) — dùng cho các endpoint bLoop /progress.
     private var imdbId: String { item.id.split(separator: ":").first.map(String.init) ?? item.id }
 
@@ -533,6 +536,25 @@ struct StremioMovieDetailView: View {
         knownDurationMs = 0
         selectedSeason = video.season
         fetchStreamOptions(for: video.id)
+        loadIntroMarker(for: video.id)
+    }
+
+    /// Tải mốc intro cho đúng id tập/phim đang chọn (playId = tt:season:episode). Lỗi/không có → nút Skip
+    /// Intro đơn giản không hiện. Đổi giây→ms cho khớp cấu trúc marker sẵn có của player.
+    private func loadIntroMarker(for streamId: String) {
+        introMarker = nil
+        guard !streamId.isEmpty, let authKey = StremioAccountAPI.shared.authKey else { return }
+        Task {
+            guard let marker = await BLoopServerAPI.shared.fetchIntro(id: streamId, authKey: authKey),
+                  let start = marker.start, let end = marker.end, end > start else { return }
+            await MainActor.run {
+                // Đổi tập nhanh có thể race: chỉ nhận nếu vẫn là tập đang chọn.
+                guard resolvedStreamId == streamId else { return }
+                introMarker = PlexMarker(id: 0, type: "intro",
+                                         startTimeOffset: Int(start * 1000),
+                                         endTimeOffset: Int(end * 1000))
+            }
+        }
     }
 
     // MARK: - Load meta chi tiết cho hero (banner/logo/mô tả/thể loại/danh sách tập)
@@ -705,6 +727,9 @@ struct StremioMovieDetailView: View {
         if let season { selectedSeason = season }
         if changed || streamOptions.isEmpty {
             fetchStreamOptions(for: id)
+        }
+        if changed || introMarker == nil {
+            loadIntroMarker(for: id)
         }
     }
 
@@ -886,7 +911,8 @@ struct StremioMovieDetailView: View {
             libraryItemId: StremioAccountAPI.shared.authKey != nil ? libraryItemId : nil,
             existing: existingLibraryItem,
             coverImageUrl: coverImage,
-            logoUrl: metaDetail?.logo
+            logoUrl: metaDetail?.logo,
+            markers: introMarker.map { [$0] }
         ) else {
             errorMessage = "Nguồn phát không hợp lệ"
             return

@@ -263,6 +263,14 @@ final class BLoopServerAPI {
         return (try? JSONDecoder().decode(BLoopContinueResponse.self, from: data))?.items ?? []
     }
 
+    /// GET /intro/{id} — mốc intro (start/end giây) cho đúng tập. Lỗi/không có trả nil.
+    func fetchIntro(id: String, authKey: String) async -> BLoopIntroMarker? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        guard let request = authedRequest(path: "/intro/\(encoded)", method: "GET", authKey: authKey) else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return (try? JSONDecoder().decode(BLoopIntroResponse.self, from: data))?.marker
+    }
+
     /// URL phát cho player. Player không set được header nên authKey đi qua query "?a=".
     /// LUÔN dựng từ `sid` lấy ở /streams — không tự ghép từ type/id, không dùng chỉ số mảng.
     func playURL(sid: String, authKey: String) -> URL? {

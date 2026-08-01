@@ -26,7 +26,8 @@ enum StremioPlaybackConverter {
         libraryItemId: String? = nil,
         existing: StremioLibraryItem? = nil,
         coverImageUrl: String? = nil,
-        logoUrl: String? = nil
+        logoUrl: String? = nil,
+        markers: [PlexMarker]? = nil
     ) -> PlaybackData? {
         guard let videoUrlString = stream.url else { return nil }
 
@@ -105,7 +106,7 @@ enum StremioPlaybackConverter {
             currentIndex: 0,
             playlist: [],
             ultraBlurColors: PlexUltraBlurColors(topLeft: "000000", topRight: "000000", bottomRight: "000000", bottomLeft: "000000"),
-            markers: nil,
+            markers: markers,
             versions: [],
             selectedMediaId: 0,
             stremioContext: context
