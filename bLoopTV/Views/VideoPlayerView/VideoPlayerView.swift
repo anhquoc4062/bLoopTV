@@ -96,10 +96,69 @@ struct VideoPlayerView: View {
         return result
     }
 
-    /// Sang tập tiếp theo: thoát player → detail tự nạp lại onDeck (tập kế) khi hiện lại.
+    /// id tập kế bằng cách tăng số tập cuối của videoId ("tt123:1:2" → "tt123:1:3"). nil nếu không đúng
+    /// định dạng series. Hết season / sang season mới không đoán được ở đây → để onDeck của detail lo.
+    private static func nextEpisodeId(from videoId: String) -> String? {
+        let parts = videoId.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3, let ep = Int(parts[parts.count - 1]) else { return nil }
+        var next = parts
+        next[next.count - 1] = String(ep + 1)
+        return next.joined(separator: ":")
+    }
+
+    /// Sang tập tiếp theo NGAY trong player: fetch nguồn + intro của tập kế rồi thay video tại chỗ.
+    /// Không có nguồn (hết season/không parse được) → thoát về detail để onDeck xử lý.
     private func goToNextEpisode() {
         coordinator.showNextEpisode = false
-        navManager.pop()
+        guard let context = playbackData.stremioContext,
+              let nextId = Self.nextEpisodeId(from: context.videoId),
+              let authKey = StremioAccountAPI.shared.authKey else {
+            navManager.pop()
+            return
+        }
+
+        Task {
+            async let streamsTask = try? await BLoopServerAPI.shared.fetchStreams(type: context.type, id: nextId, authKey: authKey)
+            async let introTask = await BLoopServerAPI.shared.fetchIntro(id: nextId, authKey: authKey)
+            let streams = await streamsTask
+            let intro = await introTask
+
+            // Nguồn phát đầu tiên không phải phụ đề → dựng URL phát thật.
+            guard let playable = streams?.streams.first(where: { !$0.isSubtitleStream }),
+                  let playURL = BLoopServerAPI.shared.playURL(sid: playable.sid, authKey: authKey) else {
+                await MainActor.run { navManager.pop() }
+                return
+            }
+
+            let markers: [PlexMarker]? = {
+                guard let s = intro?.start, let e = intro?.end, e > s else { return nil }
+                return [PlexMarker(id: 0, type: "intro", startTimeOffset: Int(s * 1000), endTimeOffset: Int(e * 1000))]
+            }()
+
+            let meta = StremioMeta(id: nextId, type: context.type, name: context.name, poster: context.poster, background: nil)
+            let stream = StremioStream(url: playURL.absoluteString, title: playable.displayLabel, name: playable.addonName, subtitles: nil)
+            guard let nextData = StremioPlaybackConverter.buildPlaybackData(
+                item: meta,
+                stream: stream,
+                resumeOffsetMs: 0,
+                libraryItemId: context.libraryItemId,
+                coverImageUrl: playbackData.thumbnailUrl,
+                logoUrl: playbackData.logoUrl,
+                markers: markers
+            ) else {
+                await MainActor.run { navManager.pop() }
+                return
+            }
+
+            await MainActor.run {
+                // Thay phần tử cuối stack → VideoPlayerView dựng lại sạch (coordinator/mpv mới) cho tập kế.
+                if navManager.path.isEmpty {
+                    navManager.push(.videoPlayer(playbackData: nextData))
+                } else {
+                    navManager.path[navManager.path.count - 1] = .videoPlayer(playbackData: nextData)
+                }
+            }
+        }
     }
 
 
