@@ -99,6 +99,11 @@ struct StremioMovieDetailView: View {
     /// Ghi chú riêng khi bLoopServer lỗi — chỉ báo nhẹ, không chặn nguồn Stremio.
     @State private var bloopNotice: String?
 
+    /// Meta chi tiết từ bLoopServer /meta (hero + cast + directors). Cinemeta chỉ còn lo danh sách tập.
+    @State private var bloopMeta: BLoopMetaDetail?
+    /// Phim liên quan từ bLoop /related (gọi song song, không chặn hero).
+    @State private var bloopRelated: [BLoopCard] = []
+
     /// Tiến độ xem từ bLoopServer (nguồn chính xác hơn thư viện Stremio cho watched/resume).
     @State private var bloopProgress: BLoopProgressResponse?
     /// Ghi đè watched cục bộ (optimistic) khi tick tay, key = video.id ("tt:s:e" hoặc "tt" phim lẻ).
@@ -114,6 +119,7 @@ struct StremioMovieDetailView: View {
         detailContent
             .onAppear {
                 cornerColors.load(urlString: item.poster)
+                loadBloopMeta()
                 loadMetaDetail()
                 loadBloopProgress()
                 if hasPreparedStreams {
@@ -145,6 +151,18 @@ struct StremioMovieDetailView: View {
                     if item.type == "series" && !seasons.isEmpty {
                         seasonEpisodeSection.focusSection()
                     }
+
+                    VStack(alignment: .leading, spacing: 48) {
+                        if !castActors.isEmpty {
+                            ActorSectionView(listRole: castActors)
+                                .padding(.horizontal, 60)
+                        }
+                        if !bloopRelated.isEmpty {
+                            relatedSection
+                        }
+                    }
+                    .padding(.top, 40)
+                    .padding(.bottom, 80)
                 }
             }
         }
@@ -158,7 +176,7 @@ struct StremioMovieDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Spacer()
 
-                if let logoUrlString = metaDetail?.logo, let logoURL = URL(string: logoUrlString) {
+                if let logoUrlString = bloopMeta?.images?.logo ?? metaDetail?.logo, let logoURL = URL(string: logoUrlString) {
                     FadeInWebImage(url: logoURL) { image in
                         image.resizable().scaledToFit().frame(maxWidth: 300, maxHeight: 130)
                     }
@@ -169,7 +187,7 @@ struct StremioMovieDetailView: View {
 
                 metaInfoView
 
-                if let genres = metaDetail?.genres, !genres.isEmpty {
+                if let genres = bloopMeta?.genres ?? metaDetail?.genres, !genres.isEmpty {
                     Text(genres.joined(separator: " • "))
                         .font(.system(size: 20))
                         .foregroundStyle(.white.opacity(0.6))
@@ -204,7 +222,7 @@ struct StremioMovieDetailView: View {
 
     @ViewBuilder
     private var bannerView: some View {
-        let bannerUrlString = metaDetail?.background ?? item.poster ?? ""
+        let bannerUrlString = bloopMeta?.images?.background ?? metaDetail?.background ?? item.poster ?? ""
 
         DetailHeroBanner(imageURL: URL(string: bannerUrlString), screenWidth: screenWidth)
     }
@@ -221,7 +239,7 @@ struct StremioMovieDetailView: View {
     }
 
     private var titleView: some View {
-        Text(item.name)
+        Text(bloopMeta?.title ?? item.name)
             .font(.system(size: 48, weight: .bold))
             .foregroundStyle(.white)
             .lineLimit(2)
@@ -229,11 +247,11 @@ struct StremioMovieDetailView: View {
     }
 
     private var metaInfoView: some View {
-        let parts = [
-            metaDetail?.releaseInfo,
-            metaDetail?.imdbRating.map { "IMDb \($0)" },
-            item.type.capitalized
-        ].compactMap { $0 }
+        // Ưu tiên dữ liệu bLoop; thiếu thì lùi về Cinemeta.
+        let year = bloopMeta?.year ?? metaDetail?.releaseInfo
+        let rating = bloopMeta?.rating.map { String(format: "⭐ %.1f", $0) } ?? metaDetail?.imdbRating.map { "IMDb \($0)" }
+        let runtime = bloopMeta?.runtime.map { "\($0) phút" }
+        let parts = [year, rating, runtime, item.type == "series" ? "Phim bộ" : "Phim lẻ"].compactMap { $0 }
 
         return Text(parts.joined(separator: " • "))
             .font(.system(size: 24, weight: .medium))
@@ -241,7 +259,7 @@ struct StremioMovieDetailView: View {
     }
 
     private var summaryView: some View {
-        Text(metaDetail?.description ?? "Chưa có mô tả.")
+        Text(bloopMeta?.summary ?? metaDetail?.description ?? "Chưa có mô tả.")
             .font(.system(size: 20))
             .foregroundStyle(.white.opacity(0.8))
             .lineLimit(4)
@@ -571,6 +589,53 @@ struct StremioMovieDetailView: View {
     }
 
     // MARK: - Load meta chi tiết cho hero (banner/logo/mô tả/thể loại/danh sách tập)
+
+    /// bLoop /meta (hero + cast + directors) và /related — gọi SONG SONG, không chặn nhau, không chặn hero.
+    private func loadBloopMeta() {
+        guard let authKey = StremioAccountAPI.shared.authKey else { return }
+        let type = item.type
+        let id = imdbId
+        Task {
+            if let meta = try? await BLoopServerAPI.shared.fetchMeta(type: type, id: id, authKey: authKey) {
+                await MainActor.run { bloopMeta = meta }
+            }
+        }
+        Task {
+            let related = await BLoopServerAPI.shared.fetchRelated(type: type, id: id, authKey: authKey)
+            if !related.isEmpty {
+                await MainActor.run { bloopRelated = related }
+            }
+        }
+    }
+
+    /// Diễn viên map sang PlexActor để dùng lại ActorSectionView y như Plex.
+    private var castActors: [PlexActor] {
+        (bloopMeta?.cast ?? []).map {
+            PlexActor(id: $0.id, tagKey: "", role: $0.character ?? "", tag: $0.name, thumbnail: $0.photo ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var relatedSection: some View {
+        SectionView(
+            sectionTitle: "Liên quan",
+            hubKey: "bloop-related",
+            metadatas: bloopRelated.map {
+                PlexMetaData.placeholder(id: $0.detailId, title: $0.title ?? "", poster: $0.poster, background: nil, type: $0.type)
+            },
+            isLandscapeSection: false,
+            isDiscover: false,
+            onSelectItem: { metadata in
+                guard let card = bloopRelated.first(where: { $0.detailId == metadata.id }) else { return }
+                let newItem = StremioMeta(id: card.detailId, type: card.type, name: card.title ?? "", poster: card.poster, background: nil)
+                navPathManager.push(.stremioMovieDetail(item: newItem, addons: addons))
+            },
+            subtitleProvider: { metadata in
+                bloopRelated.first(where: { $0.detailId == metadata.id })?.type == "series" ? "Phim bộ" : "Phim lẻ"
+            }
+        )
+        .focusSection()
+    }
 
     private func loadMetaDetail() {
         // Placeholder nhanh từ Cinemeta để hero không trống trong lúc chờ TMDB (thường TMDB chậm hơn vì

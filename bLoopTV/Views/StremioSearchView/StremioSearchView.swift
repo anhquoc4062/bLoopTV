@@ -2,72 +2,50 @@
 //  StremioSearchView.swift
 //  bLoopTV
 //
+//  Tìm kiếm qua bLoopServer /search. Thường (Cinemeta): 1 request tách sẵn movies/series. AI (Gemini):
+//  bắn 2 request song song (movie/series), mỗi nhóm tự cập nhật ngay khi xong. Toggle AI do người dùng
+//  tự lưu (UserDefaults), KHÔNG dựa vào aiAvailable — server tự lùi về Cinemeta nếu chưa cấu hình key AI.
+//
 
 import SwiftUI
 import Combine
 
-private struct StremioSearchRow: Identifiable {
-    let id: String
-    let title: String
-    let items: [StremioMeta]
-    /// Chuyển sẵn 1 lần lúc dựng hàng để dùng chung MovieCardView với bên Plex.
-    let metadatas: [PlexMetaData]
-
-    init(id: String, title: String, items: [StremioMeta]) {
-        self.id = id
-        self.title = title
-        self.items = items
-        self.metadatas = items.map { $0.asPlexMetaData }
-    }
-
-    func item(forMetadataId id: String) -> StremioMeta? {
-        items.first { $0.id == id }
-    }
-}
-
-/// Chỉ dùng kết quả của addon AI Search (bỏ qua catalog tìm kiếm của các addon khác). Khớp theo tên
-/// catalog trong manifest, không phân biệt hoa thường. Thứ tự trong mảng cũng là thứ tự hiển thị.
-private struct AISearchCatalog {
-    let manifestName: String
-    let displayTitle: String
-}
-
 @MainActor
 private final class StremioSearchViewModel: ObservableObject {
     @Published var searchText = ""
+    @Published var aiEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(aiEnabled, forKey: Self.aiKey)
+            // Đổi chế độ thì tìm lại từ khoá hiện tại luôn cho khớp.
+            let trimmed = submittedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 2 { performSearch(trimmed) }
+        }
+    }
     @Published private(set) var submittedQuery = ""
-    @Published private(set) var rows: [StremioSearchRow] = []
+    @Published private(set) var movies: [BLoopCard] = []
+    @Published private(set) var series: [BLoopCard] = []
     @Published private(set) var isSearching = false
     @Published private(set) var errorMessage: String?
 
-    static let aiCatalogs: [AISearchCatalog] = [
-        AISearchCatalog(manifestName: "ai movie search", displayTitle: "Phim Lẻ"),
-        AISearchCatalog(manifestName: "ai series search", displayTitle: "Phim Bộ")
-    ]
-
-    private var addons: [StremioInstalledAddon] = []
+    private static let aiKey = "StremioAISearchEnabled"
     private var cancellables = Set<AnyCancellable>()
     private var searchTask: Task<Void, Never>?
 
-    /// tvOS không có phím Enter — bàn phím của .searchable chỉ cập nhật text, không có sự kiện submit.
-    /// Nên phải tự tìm sau khi người dùng ngừng gõ (giống pipeline của SearchViewModel bên Plex).
-    /// Để 1200ms (dài hơn Plex 800ms) vì mỗi lần gọi là một lượt AI search, không nên bắn liên tục.
-    func start(addons: [StremioInstalledAddon]) {
-        self.addons = addons
-        guard cancellables.isEmpty else { return }
+    init() {
+        aiEnabled = UserDefaults.standard.bool(forKey: Self.aiKey)
+    }
 
+    func start() {
+        guard cancellables.isEmpty else { return }
         $searchText
             .removeDuplicates()
-            // tvOS không có tín hiệu "đang vuốt bàn phím" — chỉ biết khi text đổi. Nên chờ khá lâu sau ký
-            // tự cuối (2.5s, dài hơn thời gian vuốt-chọn 1 ký tự) mới coi là "đã gõ xong" rồi mới search,
-            // tránh mỗi ký tự trung gian lại bắn 1 lượt AI search.
-            .debounce(for: .milliseconds(2500), scheduler: RunLoop.main)
+            // Debounce 2s: tvOS không có tín hiệu "đang gõ", chờ ngừng lâu mới tìm (đỡ spam, nhất là AI).
+            .debounce(for: .milliseconds(2000), scheduler: RunLoop.main)
             .sink { [weak self] text in
                 guard let self else { return }
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                if trimmed.count >= 3 {
-                    self.search(trimmed)
+                if trimmed.count >= 2 {
+                    self.performSearch(trimmed)
                 } else if trimmed.isEmpty {
                     self.clear()
                 }
@@ -78,77 +56,72 @@ private final class StremioSearchViewModel: ObservableObject {
     private func clear() {
         searchTask?.cancel()
         submittedQuery = ""
-        rows = []
+        movies = []
+        series = []
         isSearching = false
         errorMessage = nil
     }
 
-    private func search(_ trimmed: String) {
-        // Huỷ lượt tìm trước để kết quả cũ về trễ không đè lên kết quả của từ khoá mới.
+    private func performSearch(_ query: String) {
+        // Huỷ lượt trước, KỂ CẢ request đang chạy — kết quả cũ về trễ không đè lên từ khoá mới.
         searchTask?.cancel()
 
-        print("[Stremio] AI search: \(trimmed)")
-        submittedQuery = trimmed
+        submittedQuery = query
         isSearching = true
         errorMessage = nil
-        rows = []
+        movies = []
+        series = []
+
+        guard let authKey = StremioAccountAPI.shared.authKey else {
+            isSearching = false
+            errorMessage = "Chưa đăng nhập Stremio"
+            return
+        }
+        let ai = aiEnabled
 
         searchTask = Task {
-            var newRows: [StremioSearchRow] = []
-
-            // Duyệt theo thứ tự aiCatalogs để "Phim Lẻ" luôn đứng trước "Phim Bộ", không phụ thuộc thứ tự
-            // catalog khai báo trong manifest của addon.
-            for spec in Self.aiCatalogs {
-                if Task.isCancelled { return }
-
-                guard let match = findCatalog(named: spec.manifestName) else {
-                    print("[Stremio] không thấy catalog AI '\(spec.manifestName)' trong addon nào")
-                    continue
+            if ai {
+                // AI: 2 request song song, mỗi nhóm update ngay khi request của nó xong.
+                async let m: Void = fetchAI(query, type: "movie", authKey: authKey)
+                async let s: Void = fetchAI(query, type: "series", authKey: authKey)
+                _ = await (m, s)
+                if !Task.isCancelled { isSearching = false; setNoResultIfEmpty() }
+            } else {
+                do {
+                    let resp = try await BLoopServerAPI.shared.search(query: query, authKey: authKey)
+                    if Task.isCancelled { return }
+                    movies = resp.movies ?? []
+                    series = resp.series ?? []
+                    isSearching = false
+                    setNoResultIfEmpty()
+                } catch is CancellationError {
+                    // Bị huỷ do gõ tiếp — KHÔNG phải lỗi, im lặng.
+                } catch {
+                    if Task.isCancelled { return }
+                    errorMessage = (error as? BLoopServerError)?.userMessage ?? "Không tìm được."
+                    isSearching = false
                 }
-
-                if let metas = try? await StremioAPI.shared.fetchCatalog(
-                    baseURL: match.base,
-                    type: match.catalog.type,
-                    id: match.catalog.id,
-                    searchQuery: trimmed
-                ), !metas.isEmpty {
-                    print("[Stremio] \(spec.displayTitle): \(metas.count) kết quả")
-                    newRows.append(
-                        StremioSearchRow(
-                            id: "\(match.base)-\(match.catalog.type)-\(match.catalog.id)",
-                            title: spec.displayTitle,
-                            items: metas
-                        )
-                    )
-                }
-            }
-
-            if Task.isCancelled { return }
-
-            rows = newRows
-            isSearching = false
-            if newRows.isEmpty {
-                errorMessage = "Không tìm thấy kết quả nào"
             }
         }
     }
 
-    private func findCatalog(named name: String) -> (base: String, catalog: StremioCatalogDescriptor)? {
-        for addon in addons {
-            let base = StremioAccountAPI.baseURL(fromTransportUrl: addon.transportUrl)
-            if let catalog = addon.manifest.catalogs.first(where: {
-                $0.supportsSearch
-                    && $0.name?.trimmingCharacters(in: .whitespaces).lowercased() == name
-            }) {
-                return (base, catalog)
-            }
+    private func fetchAI(_ query: String, type: String, authKey: String) async {
+        do {
+            let resp = try await BLoopServerAPI.shared.search(query: query, aiSearch: true, type: type, authKey: authKey)
+            if Task.isCancelled { return }
+            if type == "movie" { movies = resp.movies ?? [] } else { series = resp.series ?? [] }
+        } catch is CancellationError {
+            // huỷ — im lặng
+        } catch {
+            print("[bLoop] AI search \(type) lỗi: \(error)")
         }
-        return nil
+    }
+
+    private func setNoResultIfEmpty() {
+        if movies.isEmpty && series.isEmpty { errorMessage = "Không tìm thấy kết quả nào" }
     }
 }
 
-/// Thanh .searchable của hệ thống (giống SearchView bên Plex), tự tìm sau khi ngừng gõ vì tvOS không có
-/// phím Enter để submit. Kết quả hiện thành 2 mục cuộn ngang bằng SectionView, giống ngoài Home.
 struct StremioSearchView: View {
     let addons: [StremioInstalledAddon]
 
@@ -164,31 +137,33 @@ struct StremioSearchView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .searchable(text: $viewModel.searchText, prompt: "Tìm phim, series bằng AI...")
-        .onAppear { viewModel.start(addons: addons) }
+        .searchable(text: $viewModel.searchText, prompt: viewModel.aiEnabled ? "Tìm bằng AI..." : "Tìm phim, series...")
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    viewModel.aiEnabled.toggle()
+                } label: {
+                    Label(viewModel.aiEnabled ? "AI: Bật" : "AI: Tắt",
+                          systemImage: viewModel.aiEnabled ? "sparkles" : "magnifyingglass")
+                }
+            }
+        }
+        .onAppear { viewModel.start() }
     }
-
-    // MARK: - Trạng thái ban đầu
 
     private var initialStateView: some View {
         VStack(spacing: 20) {
-            Image(systemName: "sparkles.magnifyingglass")
+            Image(systemName: viewModel.aiEnabled ? "sparkles.magnifyingglass" : "magnifyingglass")
                 .font(.system(size: 80))
                 .foregroundColor(.gray)
-            Text("Nhập nội dung để tìm kiếm bằng AI")
+            Text(viewModel.aiEnabled ? "Nhập nội dung để tìm bằng AI" : "Nhập tên phim, series để tìm")
                 .foregroundColor(.gray)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Kết quả
-
     private var resultsView: some View {
         ScrollView {
-            // VStack chứ KHÔNG LazyVStack: trên tvOS ScrollView chỉ cuộn khi focus di chuyển, mà focus chỉ
-            // nhảy xuống được nếu mục tiêu đã dựng sẵn. LazyVStack chưa dựng mục "Phim Bộ" khi nó còn ngoài
-            // màn hình → không có gì bên dưới để nhận focus → không cuộn xuống được. Ở đây chỉ 2 mục nên
-            // dựng hết cũng không tốn gì.
             VStack(alignment: .leading, spacing: 50) {
                 HStack {
                     Text(viewModel.isSearching ? "Đang tìm kiếm..." : "Kết quả cho '\(viewModel.submittedQuery)'")
@@ -203,27 +178,33 @@ struct StremioSearchView: View {
                         .padding(.horizontal, 60)
                 }
 
-                // Dùng lại SectionView cuộn ngang y như ngoài Home — focus đã chạy ổn sẵn ở đó, khỏi
-                // phải tự dựng lưới dọc (LazyVGrid trên tvOS rất khó cho focus rời khỏi lưới xuống dưới).
-                ForEach(viewModel.rows) { row in
-                    SectionView(
-                        sectionTitle: row.title,
-                        hubKey: row.id,
-                        metadatas: row.metadatas,
-                        isLandscapeSection: false,
-                        isDiscover: false,
-                        onSelectItem: { metadata in
-                            guard let item = row.item(forMetadataId: metadata.id) else { return }
-                            navPathManager.push(.stremioMovieDetail(item: item, addons: addons))
-                        },
-                        subtitleProvider: { metadata in
-                            row.item(forMetadataId: metadata.id)?.cardSubtitle
-                        }
-                    )
-                    .focusSection()
-                }
+                // 2 mục cuộn ngang (Phim Lẻ / Phim Bộ) — dùng lại SectionView như Home.
+                cardSection(title: "Phim Lẻ", cards: viewModel.movies)
+                cardSection(title: "Phim Bộ", cards: viewModel.series)
             }
             .padding(.vertical, 40)
+        }
+    }
+
+    @ViewBuilder
+    private func cardSection(title: String, cards: [BLoopCard]) -> some View {
+        if !cards.isEmpty {
+            SectionView(
+                sectionTitle: title,
+                hubKey: "bloop-search-\(title)",
+                metadatas: cards.map {
+                    PlexMetaData.placeholder(id: $0.detailId, title: $0.title ?? "", poster: $0.poster, background: nil, type: $0.type)
+                },
+                isLandscapeSection: false,
+                isDiscover: false,
+                onSelectItem: { metadata in
+                    guard let card = cards.first(where: { $0.detailId == metadata.id }) else { return }
+                    let item = StremioMeta(id: card.detailId, type: card.type, name: card.title ?? "", poster: card.poster, background: nil)
+                    navPathManager.push(.stremioMovieDetail(item: item, addons: addons))
+                },
+                subtitleProvider: { _ in title == "Phim Bộ" ? "Phim bộ" : "Phim lẻ" }
+            )
+            .focusSection()
         }
     }
 }
