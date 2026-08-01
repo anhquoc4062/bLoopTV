@@ -91,24 +91,26 @@ struct SeekBarView: View {
                                         .opacity(isScrubbing ? 0.5 : 0.8)
                                 )
                                 .frame(width: geo.size.width * progress)
-
-                            // MARK: - Intro Markers (vạch đoạn giới thiệu, nổi trên track)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(height: barHeight)
+                        .clipShape(Capsule())
+                        // MARK: - Intro Markers (vạch đoạn giới thiệu, cao hơn track 1 xíu, nằm ngoài clip)
+                        .overlay(alignment: .leading) {
                             if duration > 0 {
                                 ForEach(introMarkers) { marker in
                                     let startSec = Double(marker.startTimeOffset) / 1000.0
                                     let endSec = Double(marker.endTimeOffset) / 1000.0
                                     if endSec > startSec {
                                         Rectangle()
-                                            .fill(Color.yellow.opacity(0.9))
-                                            .frame(width: max(3, geo.size.width * CGFloat((endSec - startSec) / duration)))
+                                            .fill(Color.white.opacity(0.8))
+                                            .frame(width: max(3, geo.size.width * CGFloat((endSec - startSec) / duration)),
+                                                   height: barHeight + 4)
                                             .offset(x: geo.size.width * CGFloat(startSec / duration))
                                     }
                                 }
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .frame(height: barHeight)
-                        .clipShape(Capsule())
                         .overlay(alignment: .leading) {
                             if isScrubbing {
                                 let thumbX = geo.size.width * CGFloat(scrubPosition / duration)
