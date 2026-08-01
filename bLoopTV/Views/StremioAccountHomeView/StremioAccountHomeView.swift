@@ -28,6 +28,18 @@ private struct StremioAccountCatalogRow: Identifiable {
         self.metadatas = metadatas
     }
 
+    /// 1 hàng Home từ bLoop /home. Card dùng detailId (imdbId ?? id) để bấm vô mở đúng trang chi tiết.
+    init(bloopRow: BLoopHomeRow) {
+        self.id = bloopRow.id
+        self.title = bloopRow.title ?? ""
+        self.items = bloopRow.items.map {
+            StremioMeta(id: $0.detailId, type: $0.type, name: $0.title ?? "", poster: $0.poster, background: nil)
+        }
+        self.metadatas = bloopRow.items.map {
+            PlexMetaData.placeholder(id: $0.detailId, title: $0.title ?? "", poster: $0.poster, background: nil, type: $0.type)
+        }
+    }
+
     /// Tìm ngược item Stremio gốc từ thẻ được bấm (PlexMetaData.id giữ nguyên id Stremio).
     func item(forMetadataId id: String) -> StremioMeta? {
         items.first { $0.id == id }
@@ -142,60 +154,36 @@ struct StremioAccountHomeView: View {
         isLoadingCatalogs = true
         errorMessage = nil
 
+        // Hàng "Xem Tiếp" từ bLoop /continue — chạy ngay, không phụ thuộc addons.
+        refreshContinueWatching()
+
+        // Addons vẫn cần để MỞ TRANG CHI TIẾT (detail lấy /meta từ addon TMDB/Cinemeta). Fetch song song,
+        // không chặn Home.
+        Task {
+            if let addons = try? await StremioAccountAPI.shared.fetchAddonCollection(authKey: authKey) {
+                await MainActor.run { self.addons = addons }
+            }
+        }
+
+        // Các hàng Home lấy thẳng từ bLoop /home (thay cho catalog Watchly). Tạm bỏ carousel: render mọi
+        // row theo đúng thứ tự server, kể cả "trending".
         Task {
             do {
-                print("[Stremio] Đang lấy danh sách addon từ account")
-                let addons = try await StremioAccountAPI.shared.fetchAddonCollection(authKey: authKey)
-                print("[Stremio] Có \(addons.count) addon trong account")
-
+                let home = try await BLoopServerAPI.shared.fetchHome(authKey: authKey)
+                let fetched = home.rows.compactMap { row -> StremioAccountCatalogRow? in
+                    row.items.isEmpty ? nil : StremioAccountCatalogRow(bloopRow: row)
+                }
                 await MainActor.run {
-                    self.addons = addons
-                }
-
-                // Continue Watching cần base URL của addon để tra ảnh nền (library không trả background),
-                // nên phải chạy SAU khi có addons — không load sớm như trước nữa.
-                refreshContinueWatching()
-
-                // Home chỉ lấy các mục của addon Watchly (không loop hết catalog mọi addon như trước).
-                guard let watchly = addons.watchly else {
-                    await MainActor.run {
-                        isLoadingCatalogs = false
-                        if rows.isEmpty { errorMessage = "Chưa cài addon Watchly trong tài khoản Stremio" }
-                    }
-                    return
-                }
-
-                let base = watchly.baseURL
-                // Mỗi catalog Watchly = 1 mục, giữ đúng thứ tự khai báo. Bỏ catalog cần tham số bắt buộc.
-                let catalogs = watchly.manifest.catalogs.filter { !$0.hasRequiredExtra }
-
-                let fetched: [StremioAccountCatalogRow] = await withTaskGroup(of: (Int, StremioAccountCatalogRow?).self) { group in
-                    for (index, catalog) in catalogs.enumerated() {
-                        group.addTask {
-                            guard let metas = try? await StremioAPI.shared.fetchCatalog(baseURL: base, type: catalog.type, id: catalog.id),
-                                  !metas.isEmpty else { return (index, nil) }
-                            let title = catalog.name ?? catalog.id.capitalized
-                            return (index, StremioAccountCatalogRow(id: "\(base)-\(catalog.type)-\(catalog.id)", title: title, items: metas))
-                        }
-                    }
-                    var out: [(Int, StremioAccountCatalogRow)] = []
-                    for await (index, row) in group {
-                        if let row { out.append((index, row)) }
-                    }
-                    return out.sorted { $0.0 < $1.0 }.map { $0.1 }
-                }
-
-                await MainActor.run {
+                    // Giữ lại mục "Xem Tiếp" (đã/đang insert riêng), thay toàn bộ hàng còn lại bằng /home.
+                    rows.removeAll { $0.id != Self.continueWatchingRowId }
                     rows.append(contentsOf: fetched)
                     isLoadingCatalogs = false
-                    if rows.isEmpty {
-                        errorMessage = "Addon Watchly không trả về mục nào"
-                    }
+                    if rows.isEmpty { errorMessage = "bLoopServer không trả về mục nào" }
                 }
             } catch {
-                print("[Stremio] Lỗi lấy addon collection: \(error)")
+                print("[bLoop] lỗi /home: \(error)")
                 await MainActor.run {
-                    errorMessage = error.localizedDescription
+                    errorMessage = (error as? BLoopServerError)?.userMessage ?? error.localizedDescription
                     isLoadingCatalogs = false
                 }
             }
