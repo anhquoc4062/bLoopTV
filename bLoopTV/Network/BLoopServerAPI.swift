@@ -150,6 +150,70 @@ final class BLoopServerAPI {
         }
     }
 
+    // MARK: - Catalog (home / meta / related / search)
+
+    /// GET có decode, nhận biết HUỶ (Task cancel) tách khỏi lỗi mạng thật để không báo nhầm.
+    /// Ném CancellationError khi bị huỷ; BLoopServerError cho lỗi HTTP/mạng/decode.
+    private func getDecoded<T: Decodable>(path: String, query: [URLQueryItem] = [], authKey: String) async throws -> T {
+        var comps = URLComponents(string: "\(baseURL)\(path)")
+        if !query.isEmpty { comps?.queryItems = query }
+        guard let url = comps?.url else { throw BLoopServerError.invalidURL }
+
+        var request = URLRequest(url: url)
+        request.setValue(authKey, forHTTPHeaderField: "X-Stremio-Auth")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw BLoopServerError.transport
+        }
+
+        if let http = response as? HTTPURLResponse, let error = BLoopServerError(statusCode: http.statusCode) {
+            throw error
+        }
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw BLoopServerError.decoding
+        }
+    }
+
+    /// GET /home — chỉ dùng rows. refresh=1 (tính lại nhanh, giữ gu) HOẶC rebuild=1 (xoá gu, tính lại). Không cả hai.
+    func fetchHome(refresh: Bool = false, rebuild: Bool = false, authKey: String) async throws -> BLoopHomeResponse {
+        var query: [URLQueryItem] = []
+        if rebuild { query.append(URLQueryItem(name: "rebuild", value: "1")) }
+        else if refresh { query.append(URLQueryItem(name: "refresh", value: "1")) }
+        return try await getDecoded(path: "/home", query: query, authKey: authKey)
+    }
+
+    /// GET /meta/{type}/{id}. type nên là "movie"/"series" (normalize trước khi gọi).
+    func fetchMeta(type: String, id: String, authKey: String) async throws -> BLoopMetaDetail {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await getDecoded(path: "/meta/\(type)/\(encoded)", authKey: authKey)
+    }
+
+    /// GET /meta/{type}/{id}/related — gọi SONG SONG với /meta, không chặn detail. Lỗi/huỷ trả [].
+    func fetchRelated(type: String, id: String, authKey: String) async -> [BLoopCard] {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let response: BLoopRelatedResponse? = try? await getDecoded(path: "/meta/\(type)/\(encoded)/related", authKey: authKey)
+        return response?.related ?? []
+    }
+
+    /// GET /search. aiSearch=true + type để lọc riêng (AI bắn 2 request movie/series song song).
+    /// Ném lỗi để nơi gọi phân biệt huỷ (CancellationError) với lỗi mạng thật.
+    func search(query: String, aiSearch: Bool = false, type: String? = nil, authKey: String) async throws -> BLoopSearchResponse {
+        var items = [URLQueryItem(name: "q", value: query)]
+        if aiSearch { items.append(URLQueryItem(name: "ai_search", value: "true")) }
+        if let type { items.append(URLQueryItem(name: "type", value: type)) }
+        return try await getDecoded(path: "/search", query: items, authKey: authKey)
+    }
+
     // MARK: - Tiến độ xem (sink thứ 3)
 
     private func authedRequest(path: String, method: String, authKey: String, jsonBody: [String: Any]? = nil) -> URLRequest? {
