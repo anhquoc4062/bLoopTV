@@ -32,6 +32,8 @@ struct SeekBarView: View {
     // New parameters for Intro
     let showSkipIntro: Bool
     let introEndMs: Int
+    /// Các đoạn intro (ms) để vẽ vạch đánh dấu trên thanh tua, giống Plex.
+    let introMarkers: [PlexMarker]
     
     let isScrubbing: Bool
     @Binding var scrubPosition: Double
@@ -89,6 +91,20 @@ struct SeekBarView: View {
                                         .opacity(isScrubbing ? 0.5 : 0.8)
                                 )
                                 .frame(width: geo.size.width * progress)
+
+                            // MARK: - Intro Markers (vạch đoạn giới thiệu, nổi trên track)
+                            if duration > 0 {
+                                ForEach(introMarkers) { marker in
+                                    let startSec = Double(marker.startTimeOffset) / 1000.0
+                                    let endSec = Double(marker.endTimeOffset) / 1000.0
+                                    if endSec > startSec {
+                                        Rectangle()
+                                            .fill(Color.yellow.opacity(0.9))
+                                            .frame(width: max(3, geo.size.width * CGFloat((endSec - startSec) / duration)))
+                                            .offset(x: geo.size.width * CGFloat(startSec / duration))
+                                    }
+                                }
+                            }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .frame(height: barHeight)

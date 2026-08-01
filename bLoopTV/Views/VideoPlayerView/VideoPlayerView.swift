@@ -135,6 +135,7 @@ struct VideoPlayerView: View {
                         duration: Double(effectiveDurationMs / 1000),
                         showSkipIntro: coordinator.showSkipIntro,
                         introEndMs: coordinator.introEndMs,
+                        introMarkers: (playbackData.markers ?? []).filter { $0.type == "intro" },
                         isScrubbing: isScrubbing,
                         scrubPosition: $scrubPosition,
                         focusedElement: $focusedElement,
