@@ -83,6 +83,13 @@ struct BLoopHomeRow: Decodable, Identifiable {
     var isTrending: Bool {
         id.lowercased().contains("trending") || (title ?? "").lowercased().contains("trending")
     }
+
+    /// Hàng "Đề xuất cho bạn" (theo id hoặc title, không phân biệt dấu/hoa thường) → nguồn của hero banner.
+    var isRecommended: Bool {
+        let haystack = "\(id) \(title ?? "")"
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        return ["recommend", "for you", "foryou", "for_you", "for-you", "xuat cho ban", "goi y"].contains { haystack.contains($0) }
+    }
 }
 
 struct BLoopHomeResponse: Decodable {
