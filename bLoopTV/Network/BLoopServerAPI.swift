@@ -119,9 +119,10 @@ final class BLoopServerAPI {
     // MARK: - API
 
     /// Liệt kê stream cho 1 phim/tập. `id` đúng định dạng Stremio ("tt123" hoặc "tt123:1:5").
-    func fetchStreams(type: String, id: String, authKey: String) async throws -> BLoopStreamsResponse {
+    /// `refresh` = bắt server hỏi lại addon thay vì trả bản đã cache (dùng khi sid cũ phát lỗi).
+    func fetchStreams(type: String, id: String, refresh: Bool = false, authKey: String) async throws -> BLoopStreamsResponse {
         let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        guard let url = URL(string: "\(baseURL)/streams/\(type)/\(encodedId)") else {
+        guard let url = URL(string: "\(baseURL)/streams/\(type)/\(encodedId)\(refresh ? "?refresh=1" : "")") else {
             throw BLoopServerError.invalidURL
         }
 

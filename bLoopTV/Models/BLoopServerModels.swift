@@ -24,6 +24,8 @@ struct BLoopStream: Decodable, Identifiable {
     let fileKey: String?
     /// Tỉ lệ đã cache sẵn trên đĩa server (0..1), nil = không rõ.
     let cached: Double?
+    /// Nguồn dự phòng — không tự chọn khi phải tự tìm nguồn thay thế.
+    let backup: Bool?
     /// External tracks attached to this source, separate from response-level subtitles.
     let subtitles: [StremioStreamSubtitle]?
 

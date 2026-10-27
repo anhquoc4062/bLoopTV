@@ -63,6 +63,9 @@ final class MPVMetalViewController: UIViewController {
     private weak var displayManager: AVDisplayManager?
     private var pausedForModeSwitch = false
 
+    /// false = không báo tiến độ xem đi đâu cả (xem kênh trực tiếp: vào giữa chừng, không phải mình tự xem).
+    var reportsProgress = true
+
     private var isInitLoad: Bool = true
     private var isInitSetSubtitle: Bool = true
     internal var isPlaying = true
@@ -707,6 +710,22 @@ final class MPVMetalViewController: UIViewController {
         }
     }
     
+    /// Gọi khi file ĐÃ nạp xong (kênh trực tiếp phát ngay, phụ đề lấy sau): dò track nhúng, thêm phụ đề rời
+    /// rồi chọn lại âm thanh/phụ đề theo lựa chọn đã lưu. Gọi lúc file chưa nạp thì sub-add bị mpv từ chối
+    /// và lựa chọn cũ không được bật lại.
+    func attachTracksAfterLoad(externalSubtitles: [PlexMediaPartStream]) {
+        let embedded = discoverEmbeddedTracks()
+        listAudioTrack = (listAudioTrack ?? []) + embedded.filter { $0.streamType == 2 }
+        let knownUrls = Set((listSubtitle ?? []).compactMap(\.url).filter { !$0.isEmpty })
+        listSubtitle = (listSubtitle ?? [])
+            + embedded.filter { $0.streamType == 3 }
+            + externalSubtitles.filter { !knownUrls.contains($0.url ?? "") }
+        isInitLoad = false
+        isInitSetSubtitle = false
+        loadAudioSelection()
+        loadSubtitleSelection()
+    }
+
     func loadAudioSelection() {
         guard let streamingVideoID = videoID else { return }
         guard let audios = listAudioTrack, !audios.isEmpty else { return }
@@ -931,6 +950,20 @@ final class MPVMetalViewController: UIViewController {
         return nil
     }
     
+    // MARK: - Phục vụ đồng bộ kênh trực tiếp
+
+    /// true khi KHÔNG có khung hình nào đang chạy: đang pause, đang buffer hoặc đang seek.
+    var isCoreIdle: Bool {
+        guard mpv != nil else { return true }
+        return getFlag("core-idle")
+    }
+
+    /// true khi mpv không nạp file nào (chưa load xong lệnh loadfile, hoặc đã phát hết file).
+    var isIdle: Bool {
+        guard mpv != nil else { return true }
+        return getFlag("idle-active")
+    }
+
     func getTimePos() -> Double {
         guard mpv != nil else { return 0 }
         var timePos: Double = 0
@@ -989,6 +1022,7 @@ final class MPVMetalViewController: UIViewController {
     /// Lưu tiến độ xem — route sang StremioAccountAPI nếu nội dung đến từ Stremio, ngược lại giữ
     /// nguyên hành vi cũ (PlexAPI.sendTimelineUpdate) cho nội dung Plex.
     private func sendProgressUpdate(state: String) {
+        guard reportsProgress else { return }
         if let context = stremioContext {
             let timeOffsetMs = self.viewOffset ?? 0
             let liveDurationMs = Int(getDuration() * 1000)

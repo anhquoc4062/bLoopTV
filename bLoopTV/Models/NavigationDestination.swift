@@ -21,4 +21,5 @@ enum NavigationDestination: Hashable {
     case stremioAccountHome
     case stremioMovieDetail(item: StremioMeta, addons: [StremioInstalledAddon])
     case stremioSearch(addons: [StremioInstalledAddon])
+    case bloopChannel(code: String, name: String, playback: BLoopRoomPlayback?)
 }

@@ -703,6 +703,7 @@ class TVGestureUIView: UIView, UIGestureRecognizerDelegate {
     var onPressLeft: (() -> Void)?
     var onPressRight: (() -> Void)?
     var onPressDown: (() -> Void)?
+    var onPressUp: (() -> Void)?
     var onPlayPause: (() -> Void)?
     var onTouch: (() -> Void)?
     var onExit: (() -> Void)?
@@ -802,6 +803,7 @@ class TVGestureUIView: UIView, UIGestureRecognizerDelegate {
             case .leftArrow:  onPressLeft?()
             case .rightArrow: onPressRight?()
             case .downArrow:  onPressDown?()
+            case .upArrow:    onPressUp?()
             case .playPause:  onPlayPause?()
             case .menu:
                 
@@ -885,6 +887,8 @@ struct TVGestureView: UIViewRepresentable {
     var onMenuPress: () -> Void
     var onScrubChanged: ((CGFloat) -> Void)
     var onScrubEnded: () -> Void
+    /// Bấm cạnh trên của remote. nil = không xử lý (player xem phim thường không dùng).
+    var onPressUp: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> TVGestureUIView {
         let view = TVGestureUIView()
@@ -901,6 +905,7 @@ struct TVGestureView: UIViewRepresentable {
         view.onMenuPress  = onMenuPress
         view.onScrubChanged = onScrubChanged
         view.onScrubEnded = onScrubEnded
+        view.onPressUp = onPressUp
         
         // view.becomeFirstResponder()
         return view
@@ -921,5 +926,6 @@ struct TVGestureView: UIViewRepresentable {
         uiView.onMenuPress  = onMenuPress
         uiView.onScrubChanged = onScrubChanged
         uiView.onScrubEnded = onScrubEnded
+        uiView.onPressUp = onPressUp
     }
 }
