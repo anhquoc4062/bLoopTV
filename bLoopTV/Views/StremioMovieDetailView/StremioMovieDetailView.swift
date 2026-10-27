@@ -69,7 +69,9 @@ struct StremioMovieDetailView: View {
     @State private var selectedSeason: Int?
 
     @State private var streamOptions: [StremioStreamOption] = []
-    @State private var extraSubtitleStreams: [StremioStream] = []
+    @State private var extraSubtitleStreams: [StremioStreamSubtitle] = []
+    /// Phụ đề /subs/ do bLoopServer trả kèm trong /streams (nhãn picker làm sẵn) — gộp vào khi phát.
+    @State private var bloopSubtitles: [StremioStreamSubtitle] = []
     @State private var isLoadingStreams = true
     @State private var errorMessage: String?
 
@@ -752,6 +754,7 @@ struct StremioMovieDetailView: View {
         isLoadingStreams = true
         streamOptions = []
         extraSubtitleStreams = []
+        bloopSubtitles = []
         errorMessage = nil
         bloopNotice = nil
 
@@ -770,29 +773,33 @@ struct StremioMovieDetailView: View {
                     }
 
                     var options: [StremioStreamOption] = []
-                    var subs: [StremioStream] = []
+                    var subs: [StremioStreamSubtitle] = []
                     for bloopStream in response.streams {
                         guard let playURL = BLoopServerAPI.shared.playURL(sid: bloopStream.sid, authKey: authKey) else { continue }
                         let asStremioStream = StremioStream(
                             url: playURL.absoluteString,
                             title: bloopStream.displayLabel,
                             name: bloopStream.addonName,
-                            subtitles: nil
+                            subtitles: bloopStream.subtitles
                         )
                         if bloopStream.isSubtitleStream {
                             // Không bao giờ tự phát file phụ đề — tách sang danh sách phụ đề.
-                            subs.append(asStremioStream)
+                            subs.append(bloopStream.externalSubtitle(url: playURL.absoluteString))
                         } else {
                             options.append(StremioStreamOption(addonBase: BLoopServerAPI.shared.baseURL, stream: asStremioStream, bloop: bloopStream))
                         }
                     }
 
+                    // Phụ đề /subs/ do server dựng sẵn (cùng origin), tách riêng field "subtitles".
+                    let responseSubtitles = StremioSubtitleSelection.supplemental((response.subtitles ?? []).map(\.asStremioSubtitle))
+
                     await MainActor.run {
                         guard streamFetchToken == token else { return }
-                        print("[bLoop] \(options.count) nguồn phát, \(subs.count) phụ đề cho \(streamId)")
+                        print("[bLoop] \(options.count) nguồn phát, \(subs.count) phụ đề, \(responseSubtitles.count) sub /subs/ cho \(streamId)")
                         // Chèn đầu danh sách để bLoop luôn đứng trước nguồn Stremio.
                         streamOptions.insert(contentsOf: options, at: 0)
                         extraSubtitleStreams.append(contentsOf: subs)
+                        bloopSubtitles.append(contentsOf: responseSubtitles)
                         if !options.isEmpty { isLoadingStreams = false }
                         // Đang ẩn addon → bLoop là nguồn duy nhất: tự tắt loading + báo rỗng nếu không có gì.
                         if !showAddonStreams {
@@ -819,7 +826,7 @@ struct StremioMovieDetailView: View {
         Task {
             // Hỏi tất cả addon SONG SONG, không chờ nhau. Addon nào trả về trước thì gom nguồn của nó vào
             // ngay và tắt loading — khỏi phải đợi mấy addon chậm.
-            await withTaskGroup(of: (options: [StremioStreamOption], subs: [StremioStream]).self) { group in
+            await withTaskGroup(of: (options: [StremioStreamOption], subs: [StremioStreamSubtitle]).self) { group in
                 for base in bases {
                     group.addTask {
                         guard let streams = try? await StremioAPI.shared.fetchStreams(baseURL: base, type: type, id: streamId) else {
@@ -827,11 +834,13 @@ struct StremioMovieDetailView: View {
                         }
                         var opts: [StremioStreamOption] = []
                         // Một số addon trả lẫn link phụ đề rời ngay trong /stream — gom riêng, không bỏ.
-                        var subs: [StremioStream] = []
+                        var subs: [StremioStreamSubtitle] = []
                         for stream in streams where stream.url != nil {
                             let option = StremioStreamOption(addonBase: base, stream: stream)
                             if option.isSubtitleFile {
-                                subs.append(stream)
+                                if let url = stream.url {
+                                    subs.append(StremioStreamSubtitle(id: nil, url: url, lang: nil, name: stream.title ?? stream.name))
+                                }
                             } else {
                                 opts.append(option)
                             }
@@ -894,10 +903,10 @@ struct StremioMovieDetailView: View {
         print("[Stremio] Chọn nguồn: \(option.label)")
 
         // Gộp sub rời tìm thấy riêng trong /stream (không nằm trong "subtitles" của bản được chọn) vào chung.
-        let mergedSubtitles = (option.stream.subtitles ?? []) + extraSubtitleStreams.compactMap { stream -> StremioStreamSubtitle? in
-            guard let url = stream.url else { return nil }
-            return StremioStreamSubtitle(id: nil, url: url, lang: stream.title ?? stream.name)
-        }
+        let mergedSubtitles = StremioSubtitleSelection.merge(
+            source: extraSubtitleStreams,
+            other: (option.stream.subtitles ?? []) + bloopSubtitles
+        )
         let streamForPlayback = StremioStream(url: option.stream.url, title: option.stream.title, name: option.stream.name, subtitles: mergedSubtitles)
 
         let streamItem = StremioMeta(id: resolvedStreamId, type: item.type, name: item.name, poster: item.poster, background: item.background)

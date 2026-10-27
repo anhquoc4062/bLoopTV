@@ -136,7 +136,17 @@ struct VideoPlayerView: View {
             }()
 
             let meta = StremioMeta(id: nextId, type: context.type, name: context.name, poster: context.poster, background: nil)
-            let stream = StremioStream(url: playURL.absoluteString, title: playable.displayLabel, name: playable.addonName, subtitles: nil)
+            // Gộp phụ đề /subs/ do server trả kèm cho đúng tập kế (player tự ký lại URL khi phát).
+            let sourceSubtitles = (streams?.streams ?? []).filter(\.isSubtitleStream).compactMap { source -> StremioStreamSubtitle? in
+                guard let url = BLoopServerAPI.shared.playURL(sid: source.sid, authKey: authKey) else { return nil }
+                return source.externalSubtitle(url: url.absoluteString)
+            }
+            let nextSubtitles = StremioSubtitleSelection.merge(
+                source: sourceSubtitles,
+                other: (playable.subtitles ?? [])
+                    + StremioSubtitleSelection.supplemental((streams?.subtitles ?? []).map(\.asStremioSubtitle))
+            )
+            let stream = StremioStream(url: playURL.absoluteString, title: playable.displayLabel, name: playable.addonName, subtitles: nextSubtitles)
             guard let nextData = StremioPlaybackConverter.buildPlaybackData(
                 item: meta,
                 stream: stream,
@@ -469,11 +479,16 @@ struct VideoPlayerView: View {
                 // Chưa từng chọn ngôn ngữ ưu tiên thì mặc định tiếng Việt.
                 let preferredSubtitleLang = UserSelectionsService.shared.getPreferredSubtitleLanguageTag() ?? "vi"
 
-                selectedSubtitleId = playbackData.mediaPartStreams
-                    .first { $0.streamType == 3 && savedSubtitleId != nil && $0.id == savedSubtitleId }?.id
-                    ?? playbackData.mediaPartStreams.first { $0.streamType == 3 && $0.languageTag == preferredSubtitleLang }?.id
-                    ?? playbackData.mediaPartStreams.first { $0.streamType == 3 && $0.selected == true }?.id
-                    ?? -1
+                if savedSubtitleId == MPVMetalViewController.subtitleOffSelectionId {
+                    // Tập này người xem đã tắt phụ đề.
+                    selectedSubtitleId = nil
+                } else {
+                    selectedSubtitleId = playbackData.mediaPartStreams
+                        .first { $0.streamType == 3 && savedSubtitleId != nil && $0.id == savedSubtitleId }?.id
+                        ?? playbackData.mediaPartStreams.first { $0.streamType == 3 && $0.languageTag == preferredSubtitleLang }?.id
+                        ?? playbackData.mediaPartStreams.first { $0.streamType == 3 && $0.selected == true }?.id
+                        ?? -1
+                }
             }
 
             showTemporarily()

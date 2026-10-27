@@ -24,10 +24,34 @@ struct BLoopStream: Decodable, Identifiable {
     let fileKey: String?
     /// Tỉ lệ đã cache sẵn trên đĩa server (0..1), nil = không rõ.
     let cached: Double?
+    /// External tracks attached to this source, separate from response-level subtitles.
+    let subtitles: [StremioStreamSubtitle]?
 
     var id: String { sid }
 
-    var isSubtitleStream: Bool { isSubtitle == true }
+    var isSubtitleStream: Bool {
+        if isSubtitle == true { return true }
+        return [filename, name].compactMap { $0 }.contains {
+            ["srt", "vtt", "ass", "ssa", "sub"].contains(($0 as NSString).pathExtension.lowercased())
+        }
+    }
+
+    /// Chiều cao khung hình đoán từ tên ("1080p", "4K"...). Không đoán được thì coi như lớn nhất để khi
+    /// chọn "độ phân giải thấp nhất" nó xếp cuối.
+    var resolutionHeight: Int {
+        let text = [name, filename, description].compactMap { $0 }.joined(separator: " ").lowercased()
+        if let match = text.range(of: #"\b(\d{3,4})p\b"#, options: .regularExpression),
+           let height = Int(text[match].dropLast()) {
+            return height
+        }
+        if text.contains("4k") || text.contains("uhd") { return 2160 }
+        return .max
+    }
+
+    func externalSubtitle(url: String) -> StremioStreamSubtitle {
+        let label = filename ?? name ?? description ?? addonName
+        return StremioStreamSubtitle(id: sid, url: url, lang: StremioSubtitleSelection.languageTag(label), name: label)
+    }
 
     /// Dung lượng dạng đọc được, lấy từ `size` (byte chính xác).
     var readableSize: String? {
@@ -54,8 +78,27 @@ struct BLoopStreamsResponse: Decodable {
     let type: String?
     let id: String?
     let streams: [BLoopStream]
+    /// Phụ đề rời do CHÍNH server dựng (WebVTT, cùng origin), url dạng "/subs/...". Tách khỏi `streams`
+    /// để không bị nhầm là nguồn phát. Player tự ký lại "/subs/" bằng base URL + authKey khi phát.
+    let subtitles: [BLoopSubtitle]?
     /// Addon nào lỗi thì báo ở đây; các addon còn lại vẫn trả stream bình thường — KHÔNG coi là lỗi toàn cục.
     let errors: [String]?
+}
+
+/// 1 phụ đề trong field "subtitles" của /streams — nhãn picker (`name`) làm sẵn, url tương đối "/subs/...".
+struct BLoopSubtitle: Decodable {
+    let id: String?
+    /// ISO 639-2/B (vd "vie"/"eng").
+    let lang: String?
+    /// Nhãn hiển thị làm sẵn cho danh sách chọn phụ đề (vd "Tiếng Việt").
+    let name: String?
+    /// Đường dẫn tương đối "/subs/..." trên chính origin của bLoopServer (giữ nguyên, player tự ký lại).
+    let url: String
+
+    /// Chuyển sang subtitle dùng chung cho pipeline phát (giữ url "/subs/" tương đối).
+    var asStremioSubtitle: StremioStreamSubtitle {
+        StremioStreamSubtitle(id: id, url: url, lang: lang, name: name)
+    }
 }
 
 // MARK: - Tiến độ xem (bLoopServer là sink thứ 3, cạnh Stremio/Plex)

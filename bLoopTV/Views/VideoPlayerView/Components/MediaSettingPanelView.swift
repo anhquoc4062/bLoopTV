@@ -27,21 +27,7 @@ struct MediaSettingsPanel: View {
     }
     
     private var subtitleStreams: [PlexMediaPartStream] {
-        let subtitles = streams.filter { $0.streamType == 3 }
-
-        let vi = subtitles.filter {
-            $0.languageTag?.lowercased().hasPrefix("vi") == true
-        }
-
-        let en = subtitles.filter {
-            $0.languageTag?.lowercased().hasPrefix("en") == true
-        }
-
-        // Phụ đề không xác định được ngôn ngữ (vd addon để "unknown") vẫn phải hiện ra, không âm thầm ẩn đi.
-        let matchedIds = Set((vi + en).map { $0.id })
-        let others = subtitles.filter { !matchedIds.contains($0.id) }
-
-        return vi + en + others
+        StremioSubtitleSelection.orderedTracks(streams)
     }
     
     @FocusState private var focusedTab: MediaTab?
@@ -126,31 +112,35 @@ struct MediaSettingsPanel: View {
                             .foregroundColor(.white.opacity(0.4))
                             .padding(.leading, 10)
                         
-                        VStack(spacing: 10) {
-                            if selectedTab == .subtitle {
-                                SubtitleOffsetRow(
-                                    offset: $subtitleDelay,
-                                    onChange: onSubtitleDelayChange
-                                )
+                        // Cuộn được thay vì xếp cứng: cột này cao hơn màn hình sẽ đẩy cả bảng (và player phía
+                        // sau) lệch lên, lộ nền.
+                        ScrollView {
+                            VStack(spacing: 10) {
+                                if selectedTab == .subtitle {
+                                    SubtitleOffsetRow(
+                                        offset: $subtitleDelay,
+                                        onChange: onSubtitleDelayChange
+                                    )
 
-                                // SettingRow(label: "Tìm Phụ Đề Online", value: "Search", icon: "magnifyingglass")
-                                SettingRow(label: "Kích thước", value: "120%", icon: "textformat.size")
-                                SettingRow(label: "Vị trí dọc", value: "Cạnh dưới", icon: "arrow.up.and.line.horizontal.and.arrow.down")
-                                SettingRow(label: "Phông chữ", value: "Roboto", icon: "text.cursor")
-                                SettingRow(label: "Định dạng", value: "Bold (Đậm)", icon: "bold")
+                                    // SettingRow(label: "Tìm Phụ Đề Online", value: "Search", icon: "magnifyingglass")
+                                    SettingRow(label: "Kích thước", value: "120%", icon: "textformat.size")
+                                    SettingRow(label: "Vị trí dọc", value: "Cạnh dưới", icon: "arrow.up.and.line.horizontal.and.arrow.down")
+                                    SettingRow(label: "Phông chữ", value: "Roboto", icon: "text.cursor")
+                                    SettingRow(label: "Định dạng", value: "Bold (Đậm)", icon: "bold")
 
-                                Divider().background(Color.white.opacity(0.1)).padding(.vertical, 10)
+                                    Divider().background(Color.white.opacity(0.1)).padding(.vertical, 10)
 
-                                SettingRow(label: "Độ mờ nền", value: "40%", icon: "square.stack.3d.down.right.fill")
-                                SettingRow(label: "Màu chữ", value: "Trắng", icon: "paintbrush.fill")
-                            } else {
-                                SettingRow(label: "Độ trễ âm thanh", value: "0 ms", icon: "speaker.wave.2")
-                                SettingRow(label: "Chế độ ban đêm", value: "Tắt", icon: "moon.fill")
-                                SettingRow(label: "Tăng cường hội thoại", value: "Bật", icon: "person.wave.2.fill")
+                                    SettingRow(label: "Độ mờ nền", value: "40%", icon: "square.stack.3d.down.right.fill")
+                                    SettingRow(label: "Màu chữ", value: "Trắng", icon: "paintbrush.fill")
+                                } else {
+                                    SettingRow(label: "Độ trễ âm thanh", value: "0 ms", icon: "speaker.wave.2")
+                                    SettingRow(label: "Chế độ ban đêm", value: "Tắt", icon: "moon.fill")
+                                    SettingRow(label: "Tăng cường hội thoại", value: "Bật", icon: "person.wave.2.fill")
+                                }
                             }
+                            .padding(.vertical, 5)
                         }
-                        
-                        Spacer()
+                        .scrollClipDisabled()
                     }
                     .frame(width: 480)
                 }

@@ -16,6 +16,8 @@ struct PlexMediaPartStream: Identifiable, Codable {
     let url: String?
     let selected: Bool?
     let languageTag: String?
+    /// Standalone subtitle supplied in `streams`; keep ahead of language-sorted tracks.
+    var isSourceSubtitle = false
     
     enum CodingKeys: String, CodingKey {
         case id

@@ -48,33 +48,28 @@ enum StremioPlaybackConverter {
             )
         ]
 
-        // Chỉ lấy sub tiếng Anh/Việt cho gọn danh sách; nếu addon không có 2 ngôn ngữ này thì vẫn giữ
-        // hết những gì có (kể cả ngôn ngữ không xác định) để không mất hẳn lựa chọn phụ đề.
-        let allSubtitles = stream.subtitles ?? []
-        let viEnSubtitles = allSubtitles.filter {
-            let tag = normalizedLanguageTag($0.lang)
-            return tag == "vi" || tag == "en"
-        }
-        let subtitlesToUse = viEnSubtitles.isEmpty ? allSubtitles : viEnSubtitles
+        // Supplemental tracks were filtered before merging. Never discard source tracks here,
+        // especially standalone subtitle files whose language is not supplied by the addon.
+        let subtitlesToUse = StremioSubtitleSelection.unique(stream.subtitles ?? [])
 
         var nextId = 2
         for sub in subtitlesToUse {
-            let languageTag = normalizedLanguageTag(sub.lang)
-            let displayName = sub.lang?.uppercased() ?? "Phụ đề"
-            mediaStreams.append(
-                PlexMediaPartStream(
-                    id: nextId,
-                    streamType: 3,
-                    title: displayName,
-                    displayTitle: displayName,
-                    extendedDisplayTitle: displayName,
-                    codec: subtitleCodec(from: sub.url),
-                    index: nil,
-                    url: sub.url,
-                    selected: false,
-                    languageTag: languageTag
-                )
+            let languageTag = StremioSubtitleSelection.languageTag(for: sub)
+            let displayName = sub.name ?? sub.lang?.uppercased() ?? "Phụ đề"
+            var track = PlexMediaPartStream(
+                id: nextId,
+                streamType: 3,
+                title: displayName,
+                displayTitle: displayName,
+                extendedDisplayTitle: displayName,
+                codec: subtitleCodec(from: sub.url),
+                index: nil,
+                url: sub.url,
+                selected: false,
+                languageTag: languageTag
             )
+            track.isSourceSubtitle = sub.isSourceSubtitle
+            mediaStreams.append(track)
             nextId += 1
         }
 
@@ -113,9 +108,6 @@ enum StremioPlaybackConverter {
         )
     }
 
-    /// videoID dùng để lưu lựa chọn audio/subtitle riêng cho từng phim (UserSelectionsService).
-    /// Không dùng item.id.hashValue vì Swift random hoá seed mỗi lần chạy app — sẽ mất lựa chọn đã lưu
-    /// sau khi tắt/mở lại app. Dùng hash thủ công (djb2) để ổn định qua các lần chạy.
     private static func stableVideoId(_ id: String) -> Int {
         var hash = 5381
         for scalar in id.unicodeScalars {
@@ -129,11 +121,4 @@ enum StremioPlaybackConverter {
         return ext.isEmpty ? "srt" : ext
     }
 
-    /// MediaSettingsPanel chỉ hiện phụ đề có languageTag bắt đầu bằng "vi"/"en" — map các mã ISO 639-2
-    /// phổ biến addon Stremio hay trả (vie/eng) về đúng dạng đó để hiện lên danh sách.
-    private static func normalizedLanguageTag(_ lang: String?) -> String {
-        guard let lang = lang?.lowercased() else { return "" }
-        let map: [String: String] = ["vie": "vi", "eng": "en"]
-        return map[lang] ?? lang
-    }
 }

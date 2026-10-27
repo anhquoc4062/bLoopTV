@@ -279,6 +279,12 @@ final class BLoopServerAPI {
         return components?.url
     }
 
+    func subURL(subUrlString: String, authKey: String) -> String? {
+        var components = URLComponents(string: "\(baseURL)\(subUrlString)")
+        components?.queryItems = [URLQueryItem(name: "a", value: authKey)]
+        return components?.string
+    }
+
     /// Kiểm tra nhanh sid còn dùng được không (HEAD) trước khi đưa cho player — bắt sớm 410/401/403 để
     /// báo tử tế, thay vì để player chết với lỗi khó hiểu. Dùng header nên authKey không lọt vào URL.
     func preflight(sid: String, authKey: String) async throws {

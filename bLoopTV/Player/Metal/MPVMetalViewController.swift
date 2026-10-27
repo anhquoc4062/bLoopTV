@@ -519,6 +519,10 @@ final class MPVMetalViewController: UIViewController {
         if urlString.hasPrefix("http://") || urlString.hasPrefix("https://") {
             return urlString
         }
+        if urlString.hasPrefix("/subs/") {
+            guard let authKey = StremioAccountAPI.shared.authKey else { return "" }
+            return BLoopServerAPI.shared.subURL(subUrlString: urlString, authKey: authKey) ?? ""
+        }
         return PlexAPI.shared.getVideoURL(urlString: urlString)
     }
 
@@ -530,6 +534,13 @@ final class MPVMetalViewController: UIViewController {
         // Chưa từng chọn ngôn ngữ ưu tiên thì mặc định tiếng Việt.
         let preferredLanguage = UserSelectionsService.shared.getPreferredSubtitleLanguageTag() ?? "vi"
 
+        // 0. Tập này người xem đã chủ động tắt phụ đề.
+        if userSelection?.subtitleID == Self.subtitleOffSelectionId {
+            selectedSubtitleId = nil
+            disableSubtitle(remember: false)
+            return
+        }
+
         let selectedSubtitle: PlexMediaPartStream? =
             // 1. Tập này đã từng chọn cụ thể
             subtitles.first(where: { userSelection?.subtitleID == $0.id })
@@ -538,17 +549,21 @@ final class MPVMetalViewController: UIViewController {
             // 3. Server default
             ?? subtitles.first(where: { $0.selected == true })
             // 4. Không khớp ngôn ngữ nào (vd addon để lang "unknown") nhưng có sẵn sub rời thì vẫn ưu tiên dùng
-            ?? subtitles.first(where: { $0.url != nil })
+            ?? subtitles.first(where: { $0.index == nil && !($0.url ?? "").isEmpty })
 
         if let checkedSelectedSubtitle = selectedSubtitle {
             selectedSubtitleId = checkedSelectedSubtitle.id
-            if let subtitleUrlString = checkedSelectedSubtitle.url {
+            // Track nhúng có url "" (không phải nil) → phải xét index trước, không thì bị coi là sub rời và
+            // sub-add 1 URL rỗng, track đã chọn không bao giờ được bật lại.
+            if let subtitleIndex = checkedSelectedSubtitle.index {
+                if let trackId = getMPVTrackID(fromFFIndex: subtitleIndex) {
+                    command("set", args: ["sid", "\(trackId)"])
+                }
+            } else if let subtitleUrlString = checkedSelectedSubtitle.url, !subtitleUrlString.isEmpty {
                 reloadMediaWithExternalSubtitle(
                     urlString: resolvedSubtitleURL(subtitleUrlString),
                     codec: checkedSelectedSubtitle.codec
                 )
-            } else {
-                selectSubtitle(subtitleTrack: checkedSelectedSubtitle)
             }
         }
     }
@@ -598,8 +613,15 @@ final class MPVMetalViewController: UIViewController {
         }
     }
     
-    func disableSubtitle() {
+    /// Lưu trong TrackSelection.subtitleID nghĩa là "tập này đã tắt phụ đề".
+    static let subtitleOffSelectionId = -1
+
+    /// `remember` = ghi nhớ cho tập này để lần sau vào lại vẫn tắt.
+    func disableSubtitle(remember: Bool = true) {
         command("set", args: ["sid", "no"])
+        if remember, let videoID {
+            UserSelectionsService.shared.updateSubtitle(for: videoID, subtitleID: Self.subtitleOffSelectionId)
+        }
     }
     
     func selectAudioTrack(audioTrack: PlexMediaPartStream) {

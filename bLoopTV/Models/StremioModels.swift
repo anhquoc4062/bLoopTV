@@ -63,6 +63,14 @@ struct StremioStreamSubtitle: Decodable {
     let id: String?
     let url: String
     let lang: String?
+    /// Nhãn picker làm sẵn (nếu nguồn có), ưu tiên hơn viết hoa `lang` khi hiển thị.
+    var name: String? = nil
+    /// Runtime provenance used by the picker; not part of the addon JSON contract.
+    var isSourceSubtitle = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, url, lang, name
+    }
 }
 
 struct StremioStreamResponse: Decodable {
