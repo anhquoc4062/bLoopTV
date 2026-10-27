@@ -176,6 +176,97 @@ struct BLoopRelatedResponse: Decodable {
     let related: [BLoopCard]
 }
 
+// MARK: - People
+
+struct BLoopPersonInfo: Decodable {
+    let name: String
+    let alsoKnownAs: [String]?
+    let knownForDepartment: String?
+    let birthday: String?
+    let deathday: String?
+    let placeOfBirth: String?
+    let gender: Int?
+    let homepage: String?
+    let imdbId: String?
+    let photo: String?
+}
+
+struct BLoopPersonMedia: Decodable, Identifiable, Hashable {
+    let id: String
+    let imdbId: String?
+    let type: String
+    let title: String
+    let year: Int?
+    let poster: String?
+    let rating: Double?
+    let summary: String?
+    let releaseDate: String?
+
+    var detailId: String { imdbId ?? id }
+
+    enum CodingKeys: String, CodingKey {
+        case id, imdbId, type, title, year, poster, rating, summary, releaseDate
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexibleString(.id) ?? UUID().uuidString
+        imdbId = c.flexibleString(.imdbId)
+        type = BLoopType.normalize(try? c.decodeIfPresent(String.self, forKey: .type))
+        title = c.flexibleString(.title) ?? ""
+        year = c.flexibleInt(.year)
+        poster = c.flexibleString(.poster)
+        rating = c.flexibleDouble(.rating)
+        summary = c.flexibleString(.summary)
+        releaseDate = c.flexibleString(.releaseDate)
+    }
+}
+
+struct BLoopPersonCredit: Decodable, Hashable {
+    let role: String?
+    let character: String?
+    let job: String?
+    let department: String?
+    let creditId: String?
+}
+
+struct BLoopFilmographyItem: Decodable, Identifiable {
+    let id: String
+    let releaseDate: String?
+    let year: Int?
+    let roles: [String]?
+    let credits: [BLoopPersonCredit]?
+    let type: String?
+    let title: String?
+    let poster: String?
+    let imdbId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, releaseDate, year, roles, credits, type, title, poster, imdbId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexibleString(.id) ?? c.flexibleString(.releaseDate) ?? UUID().uuidString
+        releaseDate = c.flexibleString(.releaseDate)
+        year = c.flexibleInt(.year)
+        roles = try? c.decodeIfPresent([String].self, forKey: .roles)
+        credits = try? c.decodeIfPresent([BLoopPersonCredit].self, forKey: .credits)
+        type = try? c.decodeIfPresent(String.self, forKey: .type)
+        title = c.flexibleString(.title)
+        poster = c.flexibleString(.poster)
+        imdbId = c.flexibleString(.imdbId)
+    }
+}
+
+struct BLoopPersonDetail: Decodable, Identifiable {
+    let id: Int
+    let summary: String?
+    let info: BLoopPersonInfo
+    let knownFor: [BLoopPersonMedia]
+    let filmography: [BLoopFilmographyItem]
+}
+
 // MARK: - Search
 
 struct BLoopSearchResponse: Decodable {

@@ -155,7 +155,9 @@ struct StremioMovieDetailView: View {
 
                     VStack(alignment: .leading, spacing: 48) {
                         if !castActors.isEmpty {
-                            ActorSectionView(listRole: castActors)
+                            ActorSectionView(listRole: castActors, title: "Diễn viên & Đoàn phim") { actor in
+                                navPathManager.push(.bloopActorDetail(tmdbId: actor.id, addons: addons))
+                            }
                                 .padding(.horizontal, 60)
                         }
                         if !bloopRelated.isEmpty {
@@ -579,9 +581,16 @@ struct StremioMovieDetailView: View {
         }
     }
 
-    /// Diễn viên map sang PlexActor để dùng lại ActorSectionView y như Plex.
+    /// Đạo diễn (đứng trước) + diễn viên, map sang PlexActor để dùng lại ActorSectionView y như Plex.
+    /// Đạo diễn chỉ lấy khi id là số (id TMDB) — bấm vô mới mở được trang hồ sơ; server không trả ảnh nên
+    /// thẻ hiện chữ cái đầu.
     private var castActors: [PlexActor] {
-        (bloopMeta?.cast ?? []).map {
+        let cast = bloopMeta?.cast ?? []
+        var seen = Set(cast.map(\.id))
+        let directors = (bloopMeta?.directors ?? [])
+            .filter { Int($0.id) != nil && !$0.name.isEmpty && seen.insert($0.id).inserted }
+            .map { PlexActor(id: $0.id, tagKey: "", role: "Đạo diễn", tag: $0.name, thumbnail: "") }
+        return directors + cast.map {
             PlexActor(id: $0.id, tagKey: "", role: $0.character ?? "", tag: $0.name, thumbnail: $0.photo ?? "")
         }
     }

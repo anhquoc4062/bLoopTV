@@ -98,6 +98,9 @@ struct ContentView: View {
             StremioSearchView(addons: addons)
         case .bloopChannel(let code, let name, let playback):
             ChannelPlayerView(code: code, name: name, initialPlayback: playback)
+        case .bloopActorDetail(let tmdbId, let addons):
+            BLoopActorDetailView(tmdbId: tmdbId, addons: addons)
+                .id(tmdbId)
 //        case .videoPlayer(let data):
 //                PlayerContainer(
 //                    view: VideoPlayerView(playbackData: data)

@@ -206,6 +206,12 @@ final class BLoopServerAPI {
         return response?.related ?? []
     }
 
+    /// GET /people/{tmdb-id} — hồ sơ, phim nổi bật và filmography của diễn viên.
+    func fetchPerson(tmdbId: String, authKey: String) async throws -> BLoopPersonDetail {
+        let encoded = tmdbId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmdbId
+        return try await getDecoded(path: "/people/\(encoded)", authKey: authKey)
+    }
+
     /// GET /search. aiSearch=true + type để lọc riêng (AI bắn 2 request movie/series song song).
     /// Ném lỗi để nơi gọi phân biệt huỷ (CancellationError) với lỗi mạng thật.
     func search(query: String, aiSearch: Bool = false, type: String? = nil, authKey: String) async throws -> BLoopSearchResponse {
