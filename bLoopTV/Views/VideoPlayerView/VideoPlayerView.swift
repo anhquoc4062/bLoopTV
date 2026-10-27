@@ -375,6 +375,7 @@ struct VideoPlayerView: View {
                         showTemporarily()
                     } else {
                         coordinator.player?.pause()
+                        syncPositionIfStale()
                         scrubPosition = position
                         withAnimation(.spring()) {
                             isScrubbing = true
@@ -565,10 +566,19 @@ struct VideoPlayerView: View {
 
     // MARK: - Seek
     func seek(by seconds: Double) {
+        // Hiện controls trước: lúc đang ẩn `position` không được cập nhật nên phải đồng bộ lại đã.
+        showTemporarily()
         let newPos = min(max(position + seconds, 0), Double(effectiveDurationMs / 1000))
         position = newPos
         coordinator.player?.command("seek", args: ["\(seconds)", "relative"])
-        showTemporarily()
+    }
+
+    /// Lúc controls ẩn, timer không ghi `position` (tránh dựng lại cả player 2 lần/giây) → trước khi dùng
+    /// lại phải lấy vị trí thật từ mpv.
+    private func syncPositionIfStale() {
+        guard !showControls, !isSeeking, let player = coordinator.player else { return }
+        position = player.getTimePos()
+        bufferProgress = player.getBufferProgress(duration: effectiveDurationMs)
     }
 
     private func hideCover() {
@@ -577,6 +587,7 @@ struct VideoPlayerView: View {
     }
 
     func showTemporarily() {
+        syncPositionIfStale()
         showControls = true
         
         guard !isScrubbing else { return }
@@ -607,10 +618,12 @@ struct VideoPlayerView: View {
             let intro = markers.first { $0.type == "intro" && currentMs >= $0.startTimeOffset && currentMs <= $0.endTimeOffset }
             
             DispatchQueue.main.async {
+                // Chỉ ghi khi đổi: @Published phát objectWillChange cả khi gán lại đúng giá trị cũ, khiến
+                // cả player dựng lại mỗi nhịp timer.
                 if let foundIntro = intro {
-                    coordinator.showSkipIntro = true
-                    coordinator.introEndMs = foundIntro.endTimeOffset
-                } else {
+                    if !coordinator.showSkipIntro { coordinator.showSkipIntro = true }
+                    if coordinator.introEndMs != foundIntro.endTimeOffset { coordinator.introEndMs = foundIntro.endTimeOffset }
+                } else if coordinator.showSkipIntro {
                     coordinator.showSkipIntro = false
                 }
             }
@@ -654,11 +667,16 @@ struct VideoPlayerView: View {
                 }
             }
 
-            let buffer = player.getBufferProgress(duration: effectiveDurationMs)
+            // Controls đang ẩn thì không ai nhìn seekbar → khỏi ghi state (mỗi lần ghi là dựng lại cả
+            // overlay nằm trên lớp video). Hiện lại sẽ đồng bộ qua syncPositionIfStale().
+            let controlsVisible = showControls || isScrubbing
+            let buffer = controlsVisible ? player.getBufferProgress(duration: effectiveDurationMs) : 0
 
             DispatchQueue.main.async {
-                position = timePos
-                bufferProgress = buffer
+                if controlsVisible {
+                    position = timePos
+                    bufferProgress = buffer
+                }
                 player.viewOffset = Int(timePos * 1000)
 
                 checkIntroStatus(currentPos: timePos)

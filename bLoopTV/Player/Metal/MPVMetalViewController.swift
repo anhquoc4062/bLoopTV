@@ -58,6 +58,11 @@ final class MPVMetalViewController: UIViewController {
     /// để tính % đã xem. Giữ lại giá trị cuối cùng để lần cập nhật tiến độ cuối vẫn tính đúng.
     private var lastKnownDurationMs: Int = 0
 
+    /// fps đã xin TV khớp tần số quét (0 = chưa xin) + manager đã nhận để trả lại mặc định khi thoát.
+    private var appliedDisplayFps: Double = 0
+    private weak var displayManager: AVDisplayManager?
+    private var pausedForModeSwitch = false
+
     private var isInitLoad: Bool = true
     private var isInitSetSubtitle: Bool = true
     internal var isPlaying = true
@@ -115,7 +120,7 @@ final class MPVMetalViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        metalLayer.frame = view.frame
+        metalLayer.frame = view.bounds
         metalLayer.contentsScale = UIScreen.main.nativeScale
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
@@ -127,8 +132,13 @@ final class MPVMetalViewController: UIViewController {
     
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        
-        metalLayer.frame = view.frame
+
+        // bounds chứ không phải frame: frame tính theo superview, view mà không nằm ở gốc (0,0) thì lớp
+        // video bị cộng lệch thêm 1 lần nữa.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.frame = view.bounds
+        CATransaction.commit()
     }
     
     func setupMpv() {
@@ -144,7 +154,9 @@ final class MPVMetalViewController: UIViewController {
         
         // https://mpv.io/manual/stable/#options
 #if DEBUG
-        checkError(mpv_request_log_messages(mpv, "debug"))
+        // Không dùng "debug": mỗi dòng log đều bị print ở readEvents(), mức debug ra hàng trăm dòng/giây
+        // đủ làm tụt khung hình khi chạy từ Xcode.
+        checkError(mpv_request_log_messages(mpv, "warn"))
 #else
         checkError(mpv_request_log_messages(mpv, "no"))
 #endif
@@ -161,6 +173,11 @@ final class MPVMetalViewController: UIViewController {
         checkError(mpv_set_option_string(mpv, "video-rotate", "no"))
         
         checkError(mpv_set_option_string(mpv, "hr-seek", "no"))
+
+        // Comment duy nhất dòng này để tắt toàn bộ nhóm config lấy từ player iOS.
+        applyIOSParityOptions()
+        // Comment dòng này để A/B test nhóm option giảm tải GPU.
+        applyRenderPerformanceOptions()
 
         
 //        checkError(mpv_set_option_string(mpv, "target-colorspace-hint", "yes")) // HDR passthrough
@@ -193,6 +210,7 @@ final class MPVMetalViewController: UIViewController {
         
         mpv_observe_property(mpv, 0, MPVProperty.videoParamsSigPeak, MPV_FORMAT_DOUBLE)
         mpv_observe_property(mpv, 0, MPVProperty.pausedForCache, MPV_FORMAT_FLAG)
+        mpv_observe_property(mpv, 0, MPVProperty.containerFps, MPV_FORMAT_DOUBLE)
         mpv_set_wakeup_callback(self.mpv, { (ctx) in
             let client = unsafeBitCast(ctx, to: MPVMetalViewController.self)
             client.readEvents()
@@ -201,7 +219,121 @@ final class MPVMetalViewController: UIViewController {
         setupNotification()
     }
 
+    /// Các option đang dùng ở player iOS nhưng trước đây tvOS chưa có.
+    /// Phải gọi trước `mpv_initialize`; muốn A/B test thì chỉ cần comment lời gọi trong `setupMpv()`.
+    private func applyIOSParityOptions() {
+        checkError(mpv_set_option_string(mpv, "ytdl", "no"))
+
+        // Cache cho nguồn mạng/4K bitrate cao.
+        checkError(mpv_set_option_string(mpv, "cache", "yes"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-bytes", "200MiB"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-back-bytes", "50MiB"))
+        // iOS đang dùng `demuxer-max-secs` (không hợp lệ); `cache-secs` là option tương đương đúng.
+        checkError(mpv_set_option_string(mpv, "cache-secs", "120"))
+        checkError(mpv_set_option_string(mpv, "cache-pause", "yes"))
+
+        // Cho libass dùng font nhúng trong media/subtitle giống player iOS.
+        checkError(mpv_set_option_string(mpv, "embeddedfonts", "yes"))
+
+        // Chỉ cấu hình thư mục font nếu target tvOS thực sự bundle thư mục `Fonts`.
+        if let fontsDirectory = Bundle.main.resourceURL?.appendingPathComponent("Fonts"),
+           FileManager.default.fileExists(atPath: fontsDirectory.path) {
+            checkError(mpv_set_option_string(mpv, "sub-fonts-dir", fontsDirectory.path))
+        }
+    }
+
+    /// Giảm tải shader của gpu-next (chạy qua MoltenVK) — nguồn 4K/HDR dễ tụt khung nếu để mặc định.
+    /// Phải gọi trước `mpv_initialize`.
+    private func applyRenderPerformanceOptions() {
+        // Nội dung HDR đang được tone-map về SDR (target-colorspace-hint tắt). Dò đỉnh sáng từng khung dùng
+        // compute shader, rất nặng ở 4K → tắt, dùng metadata đỉnh sáng của file.
+        checkError(mpv_set_option_string(mpv, "hdr-compute-peak", "no"))
+
+        // Chroma/downscale bằng bilinear và bỏ các bước tuyến tính hoá: gần như không thấy khác biệt nhưng
+        // bớt hẳn pass shader. Luma upscale (`scale`) giữ mặc định để 1080p lên 4K vẫn nét.
+        checkError(mpv_set_option_string(mpv, "cscale", "bilinear"))
+        checkError(mpv_set_option_string(mpv, "dscale", "bilinear"))
+        checkError(mpv_set_option_string(mpv, "correct-downscaling", "no"))
+        checkError(mpv_set_option_string(mpv, "linear-downscaling", "no"))
+        checkError(mpv_set_option_string(mpv, "sigmoid-upscaling", "no"))
+        // Vẫn tụt khung trên máy yếu thì mở thêm dòng này (đổi lại hình 1080p mềm hơn):
+        // checkError(mpv_set_option_string(mpv, "scale", "bilinear"))
+    }
+
+    // MARK: - Khớp tần số quét màn hình
+
+    /// Xin TV chuyển sang tần số quét khớp fps của phim (vd 23.976Hz) — phim 24fps phát trên 60Hz bị lặp
+    /// khung không đều (judder), nhìn như tụt khung. Chỉ có tác dụng khi người dùng bật "Khớp tốc độ khung
+    /// hình" trong Cài đặt Apple TV. Luôn xin dải SDR vì mpv đang tone-map mọi thứ về SDR.
+    private func applyDisplayCriteria(fps: Double) {
+        guard fps > 0, fps != appliedDisplayFps,
+              let manager = view.window?.avDisplayManager else { return }
+        guard manager.isDisplayCriteriaMatchingEnabled else {
+            print("[mpv] bỏ qua khớp tần số quét: Match Content đang tắt trong Cài đặt")
+            return
+        }
+
+        let extensions: [CFString: Any] = [
+            kCMFormatDescriptionExtension_ColorPrimaries: kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+            kCMFormatDescriptionExtension_TransferFunction: kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+            kCMFormatDescriptionExtension_YCbCrMatrix: kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2
+        ]
+        var formatDescription: CMFormatDescription?
+        CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            codecType: kCMVideoCodecType_H264,
+            width: 1920,
+            height: 1080,
+            extensions: extensions as CFDictionary,
+            formatDescriptionOut: &formatDescription
+        )
+        guard let formatDescription else { return }
+
+        appliedDisplayFps = fps
+        displayManager = manager
+        manager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: formatDescription)
+        print("[mpv] xin tần số quét khớp \(fps)fps")
+    }
+
+    private func resetDisplayCriteria() {
+        guard appliedDisplayFps != 0 else { return }
+        appliedDisplayFps = 0
+        (displayManager ?? view.window?.avDisplayManager)?.preferredDisplayCriteria = nil
+        displayManager = nil
+    }
+
+    /// TV đổi mode mất 1-2 giây màn hình đen — tạm dừng để không mất đoạn đầu phim.
+    @objc private func displayModeSwitchStarted() {
+        guard mpv != nil, !getFlag(MPVProperty.pause) else { return }
+        pausedForModeSwitch = true
+        pause()
+    }
+
+    @objc private func displayModeSwitchEnded() {
+        guard pausedForModeSwitch else { return }
+        pausedForModeSwitch = false
+        play()
+    }
+
+#if DEBUG
+    /// Số liệu để soi tụt khung: giải mã phần cứng có chạy không, bao nhiêu khung bị bỏ/lệch nhịp.
+    private func logFrameStats() {
+        guard mpv != nil, isPlaying else { return }
+        let hwdec = getString("hwdec-current") ?? "?"
+        func count(_ name: String) -> String { getString(name) ?? "?" }
+        print("[mpv] hwdec=\(hwdec) codec=\(getString("video-format") ?? "?") "
+              + "fps=\(count("container-fps")) display=\(count("display-fps")) "
+              + "vo-drop=\(count("frame-drop-count")) dec-drop=\(count("decoder-frame-drop-count")) "
+              + "mistimed=\(count("mistimed-frame-count")) delayed=\(count("vo-delayed-frame-count"))")
+        if hwdec == "no" {
+            print("[mpv] ⚠️ đang giải mã bằng CPU (VideoToolbox không nhận codec/interop này) — 4K sẽ tụt khung")
+        }
+    }
+#endif
+
     public func setupNotification() {
+        NotificationCenter.default.addObserver(self, selector: #selector(displayModeSwitchStarted), name: .AVDisplayManagerModeSwitchStart, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(displayModeSwitchEnded), name: .AVDisplayManagerModeSwitchEnd, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(enterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(enterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
@@ -410,6 +542,13 @@ final class MPVMetalViewController: UIViewController {
                                 self.handlePlaybackStatusChange(isSeeking ? "seeking" : "seeked")
                             }
 
+                        case MPVProperty.containerFps:
+                            if let fps = UnsafePointer<Double>(OpaquePointer(property.data))?.pointee {
+                                DispatchQueue.main.async {
+                                    self.applyDisplayCriteria(fps: fps)
+                                }
+                            }
+
                         case MPVProperty.videoParamsSigPeak:
                             if let sigPeak = UnsafePointer<Double>(OpaquePointer(property.data))?.pointee {
                                 DispatchQueue.main.async {
@@ -482,7 +621,7 @@ final class MPVMetalViewController: UIViewController {
 
         loadedVideoUrl = nil
 
-        // setSystemDisplayMode(hdr: false)
+        resetDisplayCriteria()
 
         setFlag(MPVProperty.pause, true)
 
@@ -885,6 +1024,7 @@ final class MPVMetalViewController: UIViewController {
         stopUpdateTimelineTimer()
 
         sendProgressUpdate(state: "stopped")
+        resetDisplayCriteria()
         self.resignFirstResponder()
 
         // Re-enable idle timer when leaving
@@ -895,6 +1035,9 @@ final class MPVMetalViewController: UIViewController {
         stopUpdateTimelineTimer()
         timelineTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             self.sendProgressUpdate(state: self.currentState)
+#if DEBUG
+            self.logFrameStats()
+#endif
         }
 
     }

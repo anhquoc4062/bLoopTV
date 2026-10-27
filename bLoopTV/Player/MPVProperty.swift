@@ -15,4 +15,5 @@ struct MPVProperty {
     static let timePos = "time-pos"
     static let duration = "duration"
     static let seeking = "seeking"
+    static let containerFps = "container-fps"
 }
