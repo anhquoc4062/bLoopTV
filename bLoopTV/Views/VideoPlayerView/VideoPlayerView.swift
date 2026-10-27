@@ -595,6 +595,8 @@ struct VideoPlayerView: View {
         hideControlsWork?.cancel()
         
         let work = DispatchWorkItem {
+            // Giữ controls khi đang hiện nút Skip Intro / Tập tiếp theo để người dùng kịp bấm.
+            if coordinator.showSkipIntro || (coordinator.showNextEpisode && hasNextEpisode) { return }
             showControls = false
         }
         hideControlsWork = work
@@ -637,6 +639,11 @@ struct VideoPlayerView: View {
         let inCredits = Int(currentPos * 1000) >= creditsStartMs
         if coordinator.showNextEpisode != inCredits {
             coordinator.showNextEpisode = inCredits
+            // Vừa vào credits → hiện controls và huỷ auto-ẩn để nút "Tập tiếp theo" luôn bấm được.
+            if inCredits && hasNextEpisode {
+                hideControlsWork?.cancel()
+                showControls = true
+            }
         }
     }
 

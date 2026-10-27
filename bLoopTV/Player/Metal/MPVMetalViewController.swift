@@ -945,8 +945,14 @@ final class MPVMetalViewController: UIViewController {
         return dur
     }
 
-    /// Mốc bắt đầu credits (giây). File có chapter → dùng thời điểm chapter CUỐI (nằm ở nửa sau) làm credits;
-    /// không có chapter → 90% thời lượng. Trả 0 nếu chưa biết thời lượng.
+    /// Từ khoá nhận diện chapter credits/kết thúc (khớp không phân biệt hoa thường).
+    private static let creditsTitleKeywords = [
+        "credit", "credits", "end credit", "ending", "outro",
+        "closing", "kết thúc", "credit cuối", "hết"
+    ]
+
+    /// Mốc bắt đầu credits (giây). Ưu tiên chapter có TIÊU ĐỀ là credits (nằm ở nửa sau); không có tiêu đề
+    /// khớp thì lấy chapter cuối ở nửa sau; không có chapter → 90% thời lượng. Trả 0 nếu chưa biết thời lượng.
     func getCreditsStartSeconds() -> Double {
         guard mpv != nil else { return 0 }
         let duration = getDuration()
@@ -954,12 +960,29 @@ final class MPVMetalViewController: UIViewController {
 
         var count: Int64 = 0
         mpv_get_property(mpv, "chapter-list/count", MPV_FORMAT_INT64, &count)
-        if count >= 2 {
+        guard count >= 2 else { return duration * 0.9 }
+
+        // 1) Dò theo tiêu đề: chapter credits sớm nhất nằm ở nửa sau phim.
+        var bestByTitle = Double.greatestFiniteMagnitude
+        var lastInSecondHalf: Double = 0
+        for i in 0..<count {
             var t: Double = 0
-            mpv_get_property(mpv, "chapter-list/\(count - 1)/time", MPV_FORMAT_DOUBLE, &t)
-            // Chỉ nhận nếu chapter cuối nằm ở nửa sau (tránh file đánh chapter linh tinh).
-            if t > duration * 0.5 && t < duration { return t }
+            mpv_get_property(mpv, "chapter-list/\(i)/time", MPV_FORMAT_DOUBLE, &t)
+            guard t > duration * 0.5 && t < duration else { continue }
+            if t > lastInSecondHalf { lastInSecondHalf = t }
+
+            let title = (getString("chapter-list/\(i)/title") ?? "").lowercased()
+            if !title.isEmpty,
+               Self.creditsTitleKeywords.contains(where: { title.contains($0) }),
+               t < bestByTitle {
+                bestByTitle = t
+            }
         }
+        if bestByTitle != .greatestFiniteMagnitude { return bestByTitle }
+
+        // 2) Không có tiêu đề khớp → chapter cuối ở nửa sau (heuristic cũ).
+        if lastInSecondHalf > 0 { return lastInSecondHalf }
+
         return duration * 0.9
     }
 
